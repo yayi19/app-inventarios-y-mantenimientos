@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Inventario y mantenimiento de equipos</title>
+  <link rel="stylesheet" href="app.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <section id="login-view" class="login-wrap" aria-labelledby="login-title">
+    <form id="login-form" class="login-card">
+      <div class="brand-mark">IT</div>
+      <p class="eyebrow">Sistemas · Gestión de activos</p>
+      <h1 id="login-title">Inventario de equipos</h1>
+      <p class="muted">Inicia sesión para continuar.</p>
+      <label for="login-user">Usuario</label>
+      <input id="login-user" name="username" autocomplete="username" required>
+      <label for="login-password">Contraseña</label>
+      <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+      <button class="button primary full" type="submit">Iniciar sesión</button>
+      <p id="login-error" class="form-error" role="alert"></p>
+    </form>
+  </section>
+
+  <div id="app-view" class="app-shell" hidden>
+    <header class="topbar">
+      <a class="brand" href="#inicio" data-view-link="inicio" aria-label="Ir al resumen">
+        <span class="brand-mark small">IT</span>
+        <span><strong>Inventario de equipos</strong><small>Registro y mantenimiento</small></span>
+      </a>
+      <div class="user-tools"><span id="current-user"></span><button id="logout-button" class="button quiet" type="button">Cerrar sesión</button></div>
+    </header>
+
+    <div class="layout">
+      <aside class="sidebar" aria-label="Navegación principal">
+        <p class="nav-heading">GESTIÓN</p>
+        <button class="nav-item selected" type="button" data-view="inicio"><span>▦</span> Resumen</button>
+        <button class="nav-item" type="button" data-view="inventario"><span>▤</span> Inventario</button>
+        <button class="nav-item" type="button" data-view="mantenimientos"><span>⚙</span> Mantenimientos</button>
+        <button class="nav-item" type="button" data-view="informes"><span>▥</span> Informes</button>
+        <button id="users-nav" class="nav-item" type="button" data-view="usuarios" hidden><span>♙</span> Usuarios</button>
+        <div class="sidebar-note"><strong>Consejo</strong><p>Registra cada equipo una sola vez. Añade cada intervención en su historial.</p></div>
+      </aside>
+
+      <main class="main-content">
+        <section id="view-inicio" class="view active" aria-labelledby="title-inicio">
+          <div class="page-heading"><div><p class="eyebrow">Vista general</p><h1 id="title-inicio">Resumen</h1><p class="muted">Estado del inventario y actividad reciente.</p></div><button class="button primary" type="button" data-open-asset>+ Registrar equipo</button></div>
+          <div class="stat-grid">
+            <article class="stat-card"><span>Equipos registrados</span><strong id="stat-assets">0</strong><small>Inventario total</small></article>
+            <article class="stat-card"><span>Activos</span><strong id="stat-active">0</strong><small>Disponibles para uso</small></article>
+            <article class="stat-card"><span>En mantenimiento</span><strong id="stat-repair">0</strong><small>Estado actual</small></article>
+            <article class="stat-card"><span>Intervenciones del mes</span><strong id="stat-month">0</strong><small>Preventivos y correctivos</small></article>
+          </div>
+          <div class="section-heading"><div><p class="eyebrow">Última actividad</p><h2>Mantenimientos recientes</h2></div><button class="text-button" data-view="informes" type="button">Ver informe →</button></div>
+          <div class="table-wrap"><table><thead><tr><th>Fecha</th><th>Equipo</th><th>Tipo</th><th>Técnico</th><th>Registrado por</th></tr></thead><tbody id="recent-table"><tr><td colspan="5" class="empty">Aún no hay intervenciones.</td></tr></tbody></table></div>
+        </section>
+
+        <section id="view-inventario" class="view" aria-labelledby="title-inventario">
+          <div class="page-heading"><div><p class="eyebrow">Activos de tecnología</p><h1 id="title-inventario">Inventario</h1><p class="muted">Registra todos los equipos, tengan o no mantenimientos.</p></div><button class="button primary" type="button" data-open-asset>+ Registrar equipo</button></div>
+          <div class="toolbar"><label class="search-box"><span>⌕</span><input id="asset-search" type="search" placeholder="Buscar hostname, serial, placa o área"></label><select id="asset-status-filter" aria-label="Filtrar por estado"><option value="">Todos los estados</option><option>Activo</option><option>En mantenimiento</option><option>Baja</option></select><button id="export-assets" class="button secondary" type="button">Exportar CSV</button></div>
+          <div class="table-wrap"><table><thead><tr><th>Hostname / código</th><th>Equipo</th><th>Serial</th><th>Ubicación</th><th>Estado</th><th></th></tr></thead><tbody id="assets-table"></tbody></table></div>
+          <p class="table-footnote" id="assets-count"></p>
+          <div id="asset-form-wrap" class="form-panel" hidden>
+            <div class="section-heading"><div><p class="eyebrow">Datos del activo</p><h2 id="asset-form-title">Registrar equipo</h2></div><button id="cancel-asset" class="icon-button" type="button" aria-label="Cerrar formulario">×</button></div>
+            <form id="asset-form">
+              <input id="asset-id" type="hidden">
+              <div class="form-grid">
+                <label>Tipo de equipo *<select name="asset_type" required><option value="">Selecciona</option><option>Desktop</option><option>Mini PC</option><option>All in One</option><option>Portátil</option><option>Workstation</option><option>Otro</option></select></label>
+                <label>Código de activo<input name="asset_code"></label>
+                <label>Hostname<input name="hostname"></label>
+                <label>Serial del equipo<input name="serial"></label>
+                <label>Marca<input name="brand"></label>
+                <label>Modelo<input name="model"></label>
+                <label>Procesador<input name="processor"></label>
+                <label>Memoria RAM<input name="ram" placeholder="Ej. 8 GB"></label>
+                <label>Tipo de RAM<input name="ram_type" placeholder="Ej. DDR4"></label>
+                <label>Almacenamiento<input name="storage"></label>
+                <label>Sistema operativo<input name="operating_system"></label>
+                <label>Estado<select name="status"><option>Activo</option><option>En mantenimiento</option><option>Baja</option></select></label>
+                <label>Monitor / modelo<input name="monitor_model"></label>
+                <label>Serial monitor<input name="monitor_serial"></label>
+                <label>Placa de activo del monitor<input name="monitor_asset_code"></label>
+                <label>Torre<input name="tower"></label>
+                <label>Piso<input name="floor"></label>
+                <label>Área<input name="area"></label>
+                <label>Ubicación física<input name="physical_location"></label>
+                <label>Responsable asignado<input name="assigned_to"></label>
+                <label>Fecha de adquisición<input name="acquired_on" type="date"></label>
+                <label>Fin de garantía<input name="warranty_until" type="date"></label>
+                <label class="wide">Software instalado<textarea name="software" rows="2"></textarea></label>
+                <label class="wide">Otros dispositivos / accesorios<textarea name="other_devices" rows="2"></textarea></label>
+                <label class="wide">Notas<textarea name="notes" rows="2"></textarea></label>
+              </div>
+              <div class="form-actions"><button class="button secondary" id="cancel-asset-bottom" type="button">Cancelar</button><button class="button primary" type="submit">Guardar equipo</button></div>
+              <p id="asset-error" class="form-error" role="alert"></p>
+            </form>
+          </div>
+        </section>
+
+        <section id="view-mantenimientos" class="view" aria-labelledby="title-mantenimientos">
+          <div class="page-heading"><div><p class="eyebrow">Historial de intervenciones</p><h1 id="title-mantenimientos">Mantenimientos</h1><p class="muted">Cada registro queda asociado a un equipo del inventario.</p></div></div>
+          <div class="form-panel always-visible">
+            <div class="section-heading"><div><p class="eyebrow">Nueva intervención</p><h2>Registrar mantenimiento</h2></div></div>
+            <form id="maintenance-form">
+              <div class="form-grid">
+                <label class="wide">Equipo *<select name="asset_id" id="maintenance-asset" required><option value="">Primero registra o selecciona un equipo</option></select></label>
+                <label>Fecha *<input name="maintenance_date" type="date" required></label>
+                <label>Tipo de intervención *<select name="maintenance_type" required><option>Preventivo</option><option>Correctivo</option><option>Inventario y HV</option></select></label>
+                <label>Usuario / solicitante<input name="requester"></label>
+                <label>Técnico responsable *<input name="technician" required></label>
+                <label class="wide">Verificación al recibir<textarea name="intake_checks" rows="2" placeholder="Encendido, disco, RAM, monitor, teclado, mouse..."></textarea></label>
+                <label class="wide">Diagnóstico / errores encontrados<textarea name="diagnosis" rows="2"></textarea></label>
+                <label class="wide">Trabajo realizado *<textarea name="work_performed" rows="3" required placeholder="Describe las tareas realizadas."></textarea></label>
+                <label class="wide">Verificación final<textarea name="final_checks" rows="2"></textarea></label>
+                <label class="wide">Recomendaciones<textarea name="recommendations" rows="2"></textarea></label>
+                <label class="wide">Observaciones<textarea name="observations" rows="2"></textarea></label>
+              </div>
+              <div class="form-actions"><button class="button primary" type="submit">Guardar intervención</button></div>
+              <p id="maintenance-error" class="form-error" role="alert"></p>
+            </form>
+          </div>
+        </section>
+
+        <section id="view-informes" class="view" aria-labelledby="title-informes">
+          <div class="page-heading"><div><p class="eyebrow">Consulta y exportación</p><h1 id="title-informes">Informes</h1><p class="muted">Filtra las intervenciones y exporta el resultado para revisión o archivo.</p></div></div>
+          <div class="toolbar report-filters">
+            <label>Desde<input id="report-from" type="date"></label>
+            <label>Hasta<input id="report-to" type="date"></label>
+            <label>Tipo<select id="report-type"><option value="">Todos</option><option>Preventivo</option><option>Correctivo</option><option>Inventario y HV</option></select></label>
+            <button id="run-report" class="button primary" type="button">Consultar</button>
+            <button id="export-maintenance" class="button secondary" type="button">Exportar CSV</button>
+            <button id="print-report" class="button secondary" type="button">Imprimir / PDF</button>
+          </div>
+          <div class="table-wrap"><table><thead><tr><th>Fecha</th><th>Equipo</th><th>Ubicación</th><th>Tipo</th><th>Técnico</th><th>Trabajo realizado</th><th>Registrado por</th></tr></thead><tbody id="report-table"></tbody></table></div>
+          <p class="table-footnote" id="report-count"></p>
+        </section>
+
+        <section id="view-usuarios" class="view" aria-labelledby="title-usuarios">
+          <div class="page-heading"><div><p class="eyebrow">Acceso al sistema</p><h1 id="title-usuarios">Usuarios</h1><p class="muted">Crea cuentas para las personas autorizadas en el área.</p></div></div>
+          <div class="form-panel always-visible">
+            <form id="user-form">
+              <div class="form-grid">
+                <label>Usuario *<input name="username" required autocomplete="off"></label>
+                <label>Nombre para mostrar *<input name="display_name" required></label>
+                <label>Contraseña inicial *<input name="password" type="password" minlength="12" required autocomplete="new-password"></label>
+                <label>Permiso<select name="role"><option value="operator">Puede registrar y editar</option><option value="reader">Solo consulta</option><option value="admin">Administración</option></select></label>
+              </div>
+              <div class="form-actions"><button class="button primary" type="submit">Crear usuario</button></div>
+              <p id="user-error" class="form-error" role="alert"></p>
+            </form>
+          </div>
+          <div class="table-wrap"><table><thead><tr><th>Usuario</th><th>Nombre</th><th>Permiso</th><th>Estado</th></tr></thead><tbody id="users-table"></tbody></table></div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

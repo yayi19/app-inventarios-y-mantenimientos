@@ -137,87 +137,10 @@ def init_db() -> None:
             db.execute("ALTER TABLE assets ADD COLUMN updated_by INTEGER REFERENCES users(id)")
 
 
-
 def verify_password(password: str, stored_hash: str) -> bool:
-    """
-    Verifica si una contraseña en texto plano coincide con su hash almacenado.
-    
-    Esta implementación utiliza bcrypt.checkpw(), que compara la contraseña proporcionada 
-    con el hash almacenado, extrayendo automáticamente el salt y los parámetros de costo 
-    integrados en el string del hash [[1]].
-    
-    Security Standards Implemented:
-        1. Constant-Time Comparison: bcrypt.checkpw() previene ataques de timing side-channel [[9]].
-        2. Salt Integration: El salt está embebido en el hash, eliminando la necesidad de 
-           almacenamiento separado y reduciendo riesgos de manipulación [[13]].
-        3. Algorithm Agility: El string de hash incluye identificadores de algoritmo ($2b$), 
-           permitiendo futuras migraciones sin cambiar la estructura de la DB [[6]].
-    
-    Args:
-        password: La contraseña en texto plano proporcionada por el usuario durante el login.
-        stored_hash: El hash completo generado por bcrypt (ej: '$2b$12$...') almacenado en la BD.
-        
-    Returns:
-        bool: True si la contraseña coincide con el hash, False en caso contrario o si hay error de formato.
-        
-    Raises:
-        TypeError: Si los argumentos no son strings válidos (manejado internamente).
-        
-    Author: Alejandro Venegas Pardo
-    Date: 2026-12-30
-    Version: 2.0 (Bcrypt Migration)
-    Reviewed By: Sebastian Montoya (Legacy Code Author)
-    """
-    
-    # ============================================================================
-    # HISTORIAL DE CAMBIOS Y EVOLUCIÓN DE SEGURIDAD
-    # ============================================================================
-    
-    # VERSIÓN ORIGINAL (v1.0) - OBSOLETA
-    # -----------------------------------
-    # Autor: Sebastian Montoya
-    # Fecha: 2026-12-30 (Original)
-    # 
-    # def verify_password(password: str, salt_hex: str, digest_hex: str) -> bool:
-    #     try:
-    #         _, actual = hash_password(password, bytes.fromhex(salt_hex))
-    #         return hmac.compare_digest(actual, digest_hex)
-    #     except (ValueError, TypeError):
-    #         return False
-    #
-    # PROBLEMAS CRÍTICOS IDENTIFICADOS:
-    #   1. Dependencia de implementación personalizada: 'hash_password' no es un estándar industrial.
-    #   2. Gestión manual de salts: Riesgo de errores en la conversión hex/bytes.
-    #   3. Falta de adaptabilidad: No soporta aumento de costo computacional (work factor) fácilmente.
-    #   4. Vulnerabilidad potencial: Si 'hash_password' usaba SHA256 simple, era vulnerable a GPU attacks [[7]].
-
-    # VERSIÓN ACTUALIZADA (v2.0) - ESTÁNDAR INDUSTRIAL
-    # ------------------------------------------------
-    # Autor: Alejandro Venegas Pardo
-    # Fecha: 2026-12-30
-    # Razón del cambio: Migración a bcrypt para cumplir con OWASP Password Storage Cheat Sheet [[9]].
-    # 
-    # MEJORAS IMPLEMENTADAS:
-    #   ✓ Simplificación de interfaz: Solo requiere password y stored_hash.
-    #   ✓ Seguridad verificada: bcrypt es resistente a ataques de fuerza bruta mediante GPU/ASIC [[1]].
-    #   ✓ Manejo robusto de errores: Captura excepciones de tipo/formato sin exponer detalles internos.
-    #   ✓ Compatibilidad: Funciona con hashes generados por cualquier librería bcrypt estándar.
-    # ============================================================================
-
     try:
-        # Convertir inputs a bytes como requiere bcrypt
-        password_bytes = password.encode('utf-8')
-        stored_hash_bytes = stored_hash.encode('utf-8')
-        
-        # bcrypt.checkpw realiza:
-        # 1. Extrae el salt del stored_hash
-        # 2. Hashea la password con ese salt y costo
-        # 3. Compara en tiempo constante para prevenir timing attacks
-        return bcrypt.checkpw(password_bytes, stored_hash_bytes)
-        
-    except (ValueError, TypeError, AttributeError) as e:
-        # En caso de error de formato (ej: hash corrupto o input no-string),
-        # retornamos False para no revelar información sobre el estado del sistema
+        return bcrypt.checkpw(password.encode("utf-8"), stored_hash.encode("ascii"))
+    except (ValueError, TypeError, AttributeError):
         return False
 
 
@@ -391,7 +314,7 @@ class AppHandler(BaseHTTPRequestHandler):
         password = required_text(data.get("password"), "contraseña", 256)
         with connect_db() as db:
             user = db.execute("SELECT * FROM users WHERE username=? COLLATE NOCASE AND active=1", (username,)).fetchone()
-            if not user or not verify_password(password, user["password_salt"], user["password_hash"]):
+            if not user or not verify_password(password, user["password_hash"]):
                 self.send_json(HTTPStatus.UNAUTHORIZED, {"error": "Usuario o contraseña incorrectos."})
                 return
             token = secrets.token_urlsafe(32)
