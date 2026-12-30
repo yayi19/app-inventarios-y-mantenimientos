@@ -126,6 +126,7 @@ def import_workbook(path: Path) -> dict[str, int]:
     return counts
 
 
+# recordar explicar por que esto no se hace (XD)
 def main() -> None:
     parser = argparse.ArgumentParser(description="Importa el registro Excel a la base del aplicativo.")
     parser.add_argument("archivo", type=Path, help="Ruta al archivo Registro de Mantenimientos.xlsx")

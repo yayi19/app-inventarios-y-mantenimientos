@@ -1,5 +1,7 @@
 const state = { user: null, assets: [], maintenance: [] };
 
+
+// aunque sean selectores, se deben colocar nombres indentificativos par apoder ser entendidos
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 

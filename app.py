@@ -27,6 +27,9 @@ from http import HTTPStatus
 from datetime import datetime
 import getpass
 import sys
+import os
+import ssl
+from http.server import ThreadingHTTPServer
 
 ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "static"
@@ -813,13 +816,6 @@ def create_user_cli(username: str, role: str) -> None:
         
     print(f"Usuario {username} creado exitosamente con rol {role}.")
 
-
-import os
-import sys
-import ssl
-from http.server import ThreadingHTTPServer
-
-# ... (tus otros imports: init_db, connect_db, create_user_cli, HOST, PORT, etc.)
 
 def main() -> None:
     """

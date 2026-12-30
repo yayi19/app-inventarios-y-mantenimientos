@@ -7,20 +7,24 @@ CREATE DATABASE IF NOT EXISTS inventario_mantenimiento
 USE inventario_mantenimiento;
 
 CREATE TABLE IF NOT EXISTS users (
-  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, -- los ids, tratar de tener nombres identificativos, sino todas las tablas se van a llamar id
   username VARCHAR(100) NOT NULL,
-  display_name VARCHAR(200) NOT NULL,
+  display_name VARCHAR(200) NOT NULL, -- identificar como se va a usar, esto es ambiguo, naturalmente hay dos formas de usar este campo
   -- password_salt solo se conserva para autenticar hashes PBKDF2 antiguos.
   -- Las cuentas nuevas guardan el salt dentro del hash bcrypt y dejan este campo NULL.
-  password_salt VARCHAR(64) NULL,
+  password_salt VARCHAR(64) NULL, -- esto no es necesario realmente, preferiblemente eliminar
   password_hash VARCHAR(255) NOT NULL,
-  role ENUM('admin', 'operator', 'reader') NOT NULL DEFAULT 'operator',
+  role ENUM('admin', 'operator', 'reader') NOT NULL DEFAULT 'operator', -- esto no es recomendable, un enum queda muy corto
   active TINYINT(1) NOT NULL DEFAULT 1,
   created_at VARCHAR(40) NOT NULL,
+
+  -- bien porque se tiene quien lo creo, pero es recomendable tambien tener cuando se creo para tener mejor aditoria
   PRIMARY KEY (id),
   UNIQUE KEY uq_users_username (username)
 ) ENGINE=InnoDB;
 
+
+-- ojo con esta tabla, toca saber que va hacer (Si es para validar la sesion esta mal, si es para el refresh token toca ajustar la)
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash CHAR(64) NOT NULL,
   user_id BIGINT UNSIGNED NOT NULL,
@@ -30,6 +34,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     REFERENCES users (id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
 
+-- toca validarla correctamente
 CREATE TABLE IF NOT EXISTS assets (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   asset_code VARCHAR(200) NULL,
@@ -73,6 +78,7 @@ CREATE TABLE IF NOT EXISTS assets (
     REFERENCES users (id) ON DELETE SET NULL
 ) ENGINE=InnoDB;
 
+-- validar si requiere mas foreign keys
 CREATE TABLE IF NOT EXISTS maintenance (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   asset_id BIGINT UNSIGNED NOT NULL,
