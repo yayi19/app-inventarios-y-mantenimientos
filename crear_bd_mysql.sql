@@ -7,34 +7,39 @@ CREATE DATABASE IF NOT EXISTS inventario_mantenimiento
 USE inventario_mantenimiento;
 
 CREATE TABLE IF NOT EXISTS users (
-  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, -- los ids, tratar de tener nombres identificativos, sino todas las tablas se van a llamar id
+  user_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, -- se cambia a user_id
   username VARCHAR(100) NOT NULL,
-  display_name VARCHAR(200) NOT NULL, -- identificar como se va a usar, esto es ambiguo, naturalmente hay dos formas de usar este campo
-  -- password_salt solo se conserva para autenticar hashes PBKDF2 antiguos.
-  -- Las cuentas nuevas guardan el salt dentro del hash bcrypt y dejan este campo NULL.
-  password_salt VARCHAR(64) NULL, -- esto no es necesario realmente, preferiblemente eliminar
+  display_name VARCHAR(200) NOT NULL
+  COMMENT 'Nombre completo mostrado en la interfaz y en los informes; no se usa para iniciar sesión', 
   password_hash VARCHAR(255) NOT NULL,
-  role ENUM('admin', 'operator', 'reader') NOT NULL DEFAULT 'operator', -- esto no es recomendable, un enum queda muy corto
+  role VARCHAR(20) NOT NULL DEFAULT 'operator', -- se cambia role a VARCHAR
   active TINYINT(1) NOT NULL DEFAULT 1,
   created_at VARCHAR(40) NOT NULL,
 
-  -- bien porque se tiene quien lo creo, pero es recomendable tambien tener cuando se creo para tener mejor aditoria
+  -- SE AGREGA RESTICCION
   PRIMARY KEY (id),
-  UNIQUE KEY uq_users_username (username)
+UNIQUE KEY uq_users_username (username),
+CONSTRAINT chk_users_role CHECK (role IN ('admin', 'operator', 'reader'))
 ) ENGINE=InnoDB;
 
 
--- ojo con esta tabla, toca saber que va hacer (Si es para validar la sesion esta mal, si es para el refresh token toca ajustar la)
+-- se ajusta la tabla de sesiones
 CREATE TABLE IF NOT EXISTS sessions (
-  token_hash CHAR(64) NOT NULL,
+  session_id CHAR(36) NOT NULL,
   user_id BIGINT UNSIGNED NOT NULL,
-  expires_at VARCHAR(40) NOT NULL,
-  PRIMARY KEY (token_hash),
+  refresh_version INT UNSIGNED NOT NULL DEFAULT 0,
+  access_expires_at DATETIME(6) NOT NULL,
+  refresh_expires_at DATETIME(6) NOT NULL,
+  created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  last_used_at DATETIME(6) NULL,
+  revoked_at DATETIME(6) NULL,
+  PRIMARY KEY (session_id),
+  KEY idx_sessions_user_id (user_id),
   CONSTRAINT fk_sessions_user FOREIGN KEY (user_id)
     REFERENCES users (id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
 
--- toca validarla correctamente
+-- se ajusta assets
 CREATE TABLE IF NOT EXISTS assets (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   asset_code VARCHAR(200) NULL,
@@ -57,28 +62,33 @@ CREATE TABLE IF NOT EXISTS assets (
   physical_location VARCHAR(300) NULL,
   assigned_to VARCHAR(200) NULL,
   status VARCHAR(40) NOT NULL DEFAULT 'Activo',
-  acquired_on VARCHAR(40) NULL,
-  warranty_until VARCHAR(40) NULL,
+  acquired_on DATE NULL,
+  warranty_until DATE NULL,
   software TEXT NULL,
   other_devices TEXT NULL,
   notes TEXT NULL,
   legacy_source_key VARCHAR(500) NULL,
   created_by BIGINT UNSIGNED NULL,
   updated_by BIGINT UNSIGNED NULL,
-  created_at VARCHAR(40) NOT NULL,
-  updated_at VARCHAR(40) NOT NULL,
+  created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
+    ON UPDATE CURRENT_TIMESTAMP(6),
+
   PRIMARY KEY (id),
   UNIQUE KEY uq_assets_serial (serial),
   UNIQUE KEY uq_assets_legacy_source_key (legacy_source_key),
   KEY idx_assets_hostname (hostname),
   KEY idx_assets_status (status),
+
+  CONSTRAINT chk_assets_status
+    CHECK (status IN ('Activo', 'En mantenimiento', 'Baja')),
   CONSTRAINT fk_assets_created_by FOREIGN KEY (created_by)
     REFERENCES users (id) ON DELETE SET NULL,
   CONSTRAINT fk_assets_updated_by FOREIGN KEY (updated_by)
     REFERENCES users (id) ON DELETE SET NULL
 ) ENGINE=InnoDB;
 
--- validar si requiere mas foreign keys
+-- no se requiere mas foreign keys por el momento
 CREATE TABLE IF NOT EXISTS maintenance (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   asset_id BIGINT UNSIGNED NOT NULL,
