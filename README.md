@@ -81,9 +81,11 @@ Con la app detenida y las variables DB_* configuradas, ejecuta .\.venv\Scripts\p
 ## Cambios recientes
 
 - **Panel Resumen con estadísticas de avance**:
-  - Se amplió `GET /api/summary` (`app.py`) para calcular cobertura general, avance y porcentajes por técnico, distribución por tipo de mantenimiento y cobertura por área únicamente con mantenimientos reales (`Preventivo` y `Correctivo`) sobre equipos de cómputo (`Desktop`, `Mini PC`, `All in One`, `Portátil`, `Workstation`), dejando `Inventario y HV` como conteo informativo aparte para no distorsionar las gráficas.
+  - Se amplió `GET /api/summary` (`app.py`) para calcular estadísticas reales basadas únicamente en mantenimientos (`Preventivo` y `Correctivo`), dejando `Inventario y HV` como tarjeta informativa aparte y evitando porcentajes especulativos mientras no se cargue el inventario maestro completo.
+  - Se reemplazaron las tarjetas de *Avance de mantenimientos (%)* y *En mantenimiento* por **Mantenimientos realizados** (Preventivos vs. Correctivos), **Mantenimientos del mes** e **Inventario y HV**.
+  - En **Mantenimientos por área** (Top 10) se unificó la leyenda de colores con el resto del panel (**Azul = Preventivo**, **Naranja = Correctivo**) mostrando `100%` sobre los mantenimientos registrados en cada área y su participación relativa.
   - Se agregaron gráficas y barras en SVG puro en `static/index.html`, `static/app.js` y `static/app.css` para mantener compatibilidad con la cabecera CSP `style-src 'self'`.
-  - Se corrigió el botón `+ Registrar equipo` en Resumen y el enlace del logo superior para navegar correctamente entre vistas, y se añadió el acceso rápido `+ Mantenimiento`.
+  - Se protegió el servidor en Windows (`LocalHTTPServer` con `allow_reuse_address = os.name != "nt"`) para evitar instancias duplicadas en el puerto `8080`.
 - **Reorganización de módulos y Registro de mantenimientos**:
   - Se renombró el módulo basado en el historial a **Registro de mantenimientos** y se crearon los apartados independientes **Inventario** e **Inventario de bajas** en la barra lateral.
   - En **Registro de mantenimientos** se separaron las columnas **Hostname** y **Placa** (renombrando *Código de activo* a *Placa*), se agregó la columna **Técnico mantenimiento** consultando la última intervención en `maintenance`, y se habilitó el filtro de búsqueda y la exportación CSV con estos campos.

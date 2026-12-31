@@ -66,34 +66,34 @@
             </div>
           </div>
 
+          <!-- Tarjetas KPI principales del Resumen (solo datos reales, sin porcentajes especulativos) -->
           <div class="stat-grid">
             <article class="stat-card">
               <span>Equipos registrados</span>
               <strong id="stat-assets">0</strong>
-              <small id="stat-assets-sub">0 activos · 0 baja</small>
-            </article>
-            <article class="stat-card">
-              <span>Avance de mantenimientos</span>
-              <strong id="stat-coverage">0%</strong>
-              <div id="stat-coverage-bar" class="mini-progress" aria-hidden="true"></div>
-              <small id="stat-coverage-sub">0 de 0 equipos atendidos</small>
-            </article>
-            <article class="stat-card">
-              <span>En mantenimiento</span>
-              <strong id="stat-repair">0</strong>
-              <small id="stat-repair-sub">Estado actual</small>
+              <small id="stat-assets-sub">0 de cómputo · 0 otros</small>
             </article>
             <article class="stat-card">
               <span>Mantenimientos realizados</span>
+              <strong id="stat-total-maint">0</strong>
+              <small id="stat-total-maint-sub">0 preventivos · 0 correctivos</small>
+            </article>
+            <article class="stat-card">
+              <span>Mantenimientos del mes</span>
               <strong id="stat-month">0</strong>
-              <small id="stat-month-sub">0 en el mes actual</small>
+              <small id="stat-month-sub">Preventivos y correctivos este mes</small>
+            </article>
+            <article class="stat-card">
+              <span>Inventario y HV</span>
+              <strong id="stat-inv-hv">0</strong>
+              <small id="stat-inv-hv-sub">Hojas de vida e inventarios aparte</small>
             </article>
           </div>
 
           <section class="dashboard-panel" aria-labelledby="title-tech-stats">
             <div class="panel-heading">
               <div>
-                <p class="eyebrow">Estadísticas por técnico (solo equipos de cómputo)</p>
+                <p class="eyebrow">Estadísticas por técnico (solo Preventivo y Correctivo)</p>
                 <h2 id="title-tech-stats">Avance de mantenimientos por técnico</h2>
               </div>
               <div class="chart-legend" aria-label="Leyenda de tipos">
@@ -110,7 +110,7 @@
                     <th class="num">Correctivo</th>
                     <th class="num">Total mant.</th>
                     <th>Participación (%)</th>
-                    <th class="num">Avance cómputo</th>
+                    <th class="num">Equipos atendidos</th>
                   </tr>
                 </thead>
                 <tbody id="tech-stats-table">
@@ -137,10 +137,13 @@
             <section class="dashboard-panel" aria-labelledby="title-area-stats">
               <div class="panel-heading">
                 <div>
-                  <p class="eyebrow">Cobertura en equipos de cómputo</p>
-                  <h2 id="title-area-stats">Avance por área</h2>
+                  <p class="eyebrow">Mantenimientos registrados por área (Top 10)</p>
+                  <h2 id="title-area-stats">Mantenimientos por área</h2>
                 </div>
-                <span class="panel-meta">Top 10 áreas</span>
+                <div class="chart-legend" aria-label="Leyenda de colores por área">
+                  <span class="legend-item"><i class="swatch swatch-prev"></i>Preventivo</span>
+                  <span class="legend-item"><i class="swatch swatch-corr"></i>Correctivo</span>
+                </div>
               </div>
               <div id="area-stats-list" class="area-progress-list">
                 <p class="empty">Sin datos de áreas.</p>

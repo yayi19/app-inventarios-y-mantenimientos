@@ -171,23 +171,23 @@ function renderDonutSvg(byType, total) {
     <ul class="donut-legend">${legend}</ul>`;
 }
 
-// Carga las estadísticas del panel Resumen: KPIs, avance por técnico, distribución por tipo y avance por área.
+// Carga las estadísticas del panel Resumen: KPIs reales, avance por técnico, distribución por tipo y mantenimientos por área.
 async function refreshSummary() {
   const params = getSummaryParams();
   const qs = params.toString();
   const summary = await api(`/api/summary${qs ? `?${qs}` : ""}`);
-  const cov = summary.coverage || {};
 
+  // Tarjetas KPI con cifras reales (sin porcentajes especulativos sobre un inventario incompleto).
   $("#stat-assets").textContent = summary.assets;
-  $("#stat-assets-sub").textContent = `${cov.total_computing_assets ?? 0} de cómputo · ${summary.active} activos`;
-  $("#stat-coverage").textContent = formatPct(cov.coverage_pct);
-  $("#stat-coverage-bar").innerHTML = renderProgressBarSvg(cov.coverage_pct, cov.coverage_pct >= 75 ? "green" : "blue");
-  $("#stat-coverage-sub").textContent = `${cov.maintained_assets ?? 0} de ${cov.total_computing_assets ?? 0} equipos de cómputo (${cov.pending_assets ?? 0} pendientes)`;
-  $("#stat-repair").textContent = summary.in_maintenance;
-  $("#stat-repair-sub").textContent = summary.in_maintenance ? "Requieren seguimiento" : "Sin equipos en taller";
-  $("#stat-month").textContent = summary.total_maintenance ?? summary.maintenance_this_month;
-  $("#stat-month-sub").textContent = `${summary.maintenance_this_month} este mes · ${summary.inventario_hv_count ?? 0} Inv. y HV aparte`;
+  $("#stat-assets-sub").textContent = `${summary.computing_assets ?? 0} de cómputo · ${summary.other_assets ?? 0} otros`;
+  $("#stat-total-maint").textContent = summary.total_maintenance ?? 0;
+  $("#stat-total-maint-sub").textContent = `${summary.total_preventivo ?? 0} preventivos · ${summary.total_correctivo ?? 0} correctivos`;
+  $("#stat-month").textContent = summary.maintenance_this_month ?? 0;
+  $("#stat-month-sub").textContent = "Preventivos y correctivos este mes";
+  $("#stat-inv-hv").textContent = summary.inventario_hv_count ?? 0;
+  $("#stat-inv-hv-sub").textContent = "Hojas de vida e inventarios aparte";
 
+  // Tabla de participación por técnico (azul = Preventivo, naranja = Correctivo).
   const techs = summary.by_technician || [];
   const maxTechTotal = techs.reduce((max, item) => Math.max(max, item.total), 0);
   const foot = $("#tech-stats-foot");
@@ -207,13 +207,11 @@ async function refreshSummary() {
             <span class="bar-pct">${escapeHTML(formatPct(item.pct_total))}</span>
           </div>
         </td>
-        <td class="num">
-          <strong>${escapeHTML(formatPct(item.pct_inventory))}</strong>
-          <small>${item.unique_assets} eq.</small>
-        </td>
+        <td class="num"><strong>${item.unique_assets} eq.</strong></td>
       </tr>`).join("");
     const sumPrev = techs.reduce((acc, t) => acc + t.preventivo, 0);
     const sumCorr = techs.reduce((acc, t) => acc + t.correctivo, 0);
+    const sumUnique = techs.reduce((acc, t) => acc + t.unique_assets, 0);
     foot.hidden = false;
     foot.innerHTML = `
       <tr>
@@ -222,7 +220,7 @@ async function refreshSummary() {
         <td class="num"><strong>${sumCorr}</strong></td>
         <td class="num"><strong>${summary.total_maintenance}</strong></td>
         <td><strong>100%</strong></td>
-        <td class="num"><strong>${escapeHTML(formatPct(cov.coverage_pct))}</strong></td>
+        <td class="num"><strong>${sumUnique} eq.</strong></td>
       </tr>`;
   } else {
     $("#tech-stats-table").innerHTML = `<tr><td colspan="6" class="empty">No hay mantenimientos (Preventivo/Correctivo) en este periodo.</td></tr>`;
@@ -232,15 +230,18 @@ async function refreshSummary() {
 
   $("#type-chart-wrap").innerHTML = renderDonutSvg(summary.by_type || [], summary.total_maintenance || 0);
 
+  // Gráfica de mantenimientos por área: usa la misma paleta (azul = Preventivo, naranja = Correctivo)
+  // y muestra 100% ejecutado sobre los mantenimientos registrados en cada área.
   const areas = summary.by_area || [];
+  const maxAreaTotal = areas.reduce((max, item) => Math.max(max, item.total), 0);
   $("#area-stats-list").innerHTML = areas.length ? areas.map((item) => `
     <div class="area-progress-item">
       <div class="area-progress-meta">
         <strong>${escapeHTML(item.area)}</strong>
-        <span>${item.attended_assets}/${item.total_assets} eq. · <b>${escapeHTML(formatPct(item.pct))}</b></span>
+        <span>${item.total} mant. (${escapeHTML(formatPct(item.pct_share))} del total) · <b>${escapeHTML(formatPct(item.pct))}</b></span>
       </div>
-      ${renderProgressBarSvg(item.pct, item.pct >= 80 ? "green" : item.pct >= 40 ? "blue" : "amber")}
-    </div>`).join("") : `<p class="empty">Sin equipos registrados por área.</p>`;
+      ${renderSegmentedBarSvg(item, maxAreaTotal)}
+    </div>`).join("") : `<p class="empty">Sin mantenimientos registrados por área.</p>`;
 
   const rows = await api(`/api/maintenance${qs ? `?${qs}` : ""}`);
   state.maintenance = rows.maintenance;

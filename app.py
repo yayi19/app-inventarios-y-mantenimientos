@@ -588,21 +588,29 @@ class AppHandler(BaseHTTPRequestHandler):
             or 0
         )
 
-        cov_row = db.execute(
+        # Conteo de equipos de cómputo vs otros dispositivos registrados (informativo, sin porcentaje especulativo
+        # mientras no exista cargado el inventario maestro institucional).
+        comp_count_row = db.execute(
             f"""SELECT
-                COUNT(DISTINCT a.id) AS total_computing_assets,
-                COUNT(DISTINCT CASE WHEN m.id IS NOT NULL THEN a.id END) AS maintained_assets,
-                COUNT(DISTINCT CASE WHEN m.maintenance_type = 'Preventivo' THEN a.id END) AS preventive_assets
+                COUNT(*) AS total_computing_assets
             FROM assets a
-            LEFT JOIN maintenance m ON m.asset_id = a.id{m_real_join_and}
             WHERE a.status != 'Baja' AND {comp_filter}""",
-            [*m_real_params, *COMPUTING_ASSET_TYPES],
+            COMPUTING_ASSET_TYPES,
         ).fetchone()
-        computing_pool = int(cov_row["total_computing_assets"] or 0)
-        maintained_assets = int(cov_row["maintained_assets"] or 0)
-        preventive_assets = int(cov_row["preventive_assets"] or 0)
-        coverage_pct = round((maintained_assets / computing_pool) * 100, 1) if computing_pool else 0.0
-        preventive_pct = round((preventive_assets / computing_pool) * 100, 1) if computing_pool else 0.0
+        computing_pool = int(comp_count_row["total_computing_assets"] or 0)
+        other_assets = max(0, (total - retired) - computing_pool)
+
+        # Totales de mantenimientos reales discriminados por tipo (Preventivo vs Correctivo).
+        totals_row = db.execute(
+            f"""SELECT
+                SUM(CASE WHEN m.maintenance_type = 'Preventivo' THEN 1 ELSE 0 END) AS preventivo,
+                SUM(CASE WHEN m.maintenance_type = 'Correctivo' THEN 1 ELSE 0 END) AS correctivo
+            FROM maintenance m
+            {m_real_where}""",
+            m_real_params,
+        ).fetchone()
+        total_preventivo = int(totals_row["preventivo"] or 0)
+        total_correctivo = int(totals_row["correctivo"] or 0)
 
         tech_rows = db.execute(
             f"""SELECT
@@ -610,14 +618,13 @@ class AppHandler(BaseHTTPRequestHandler):
                 COUNT(*) AS total,
                 SUM(CASE WHEN m.maintenance_type = 'Preventivo' THEN 1 ELSE 0 END) AS preventivo,
                 SUM(CASE WHEN m.maintenance_type = 'Correctivo' THEN 1 ELSE 0 END) AS correctivo,
-                COUNT(DISTINCT CASE WHEN {comp_filter} THEN m.asset_id END) AS unique_assets,
+                COUNT(DISTINCT m.asset_id) AS unique_assets,
                 MAX(m.maintenance_date) AS last_date
             FROM maintenance m
-            JOIN assets a ON a.id = m.asset_id
             {m_real_where}
             GROUP BY COALESCE(NULLIF(TRIM(m.technician), ''), 'Por identificar')
             ORDER BY total DESC, technician ASC""",
-            [*COMPUTING_ASSET_TYPES, *m_real_params],
+            m_real_params,
         ).fetchall()
 
         by_technician = []
@@ -631,7 +638,6 @@ class AppHandler(BaseHTTPRequestHandler):
                 "correctivo": int(row["correctivo"] or 0),
                 "unique_assets": t_unique,
                 "pct_total": round((t_total / total_maintenance) * 100, 1) if total_maintenance else 0.0,
-                "pct_inventory": round((t_unique / computing_pool) * 100, 1) if computing_pool else 0.0,
                 "last_date": row["last_date"].isoformat() if isinstance(row["last_date"], (date, datetime)) else row["last_date"],
             })
 
@@ -652,30 +658,35 @@ class AppHandler(BaseHTTPRequestHandler):
             for row in type_rows
         ]
 
+        # Mantenimientos reales agrupados por área (Top 10).
+        # Como aún no existe inventario maestro completo, cada área muestra 100% sobre los mantenimientos
+        # registrados en ella, desglosados en Preventivo y Correctivo.
         area_rows = db.execute(
             f"""SELECT
                 COALESCE(NULLIF(TRIM(a.area), ''), 'Sin área') AS area,
-                COUNT(DISTINCT a.id) AS total_assets,
-                COUNT(DISTINCT CASE WHEN m.id IS NOT NULL THEN a.id END) AS attended_assets,
-                COUNT(m.id) AS interventions
-            FROM assets a
-            LEFT JOIN maintenance m ON m.asset_id = a.id{m_real_join_and}
-            WHERE a.status != 'Baja' AND {comp_filter}
+                COUNT(*) AS total,
+                SUM(CASE WHEN m.maintenance_type = 'Preventivo' THEN 1 ELSE 0 END) AS preventivo,
+                SUM(CASE WHEN m.maintenance_type = 'Correctivo' THEN 1 ELSE 0 END) AS correctivo,
+                COUNT(DISTINCT m.asset_id) AS unique_assets
+            FROM maintenance m
+            JOIN assets a ON a.id = m.asset_id
+            {m_real_where}
             GROUP BY COALESCE(NULLIF(TRIM(a.area), ''), 'Sin área')
-            ORDER BY total_assets DESC, area ASC
+            ORDER BY total DESC, area ASC
             LIMIT 10""",
-            [*m_real_params, *COMPUTING_ASSET_TYPES],
+            m_real_params,
         ).fetchall()
         by_area = []
         for row in area_rows:
-            a_total = int(row["total_assets"] or 0)
-            a_attended = int(row["attended_assets"] or 0)
+            a_total = int(row["total"] or 0)
             by_area.append({
                 "area": row["area"],
-                "total_assets": a_total,
-                "attended_assets": a_attended,
-                "interventions": int(row["interventions"] or 0),
-                "pct": round((a_attended / a_total) * 100, 1) if a_total else 0.0,
+                "total": a_total,
+                "preventivo": int(row["preventivo"] or 0),
+                "correctivo": int(row["correctivo"] or 0),
+                "unique_assets": int(row["unique_assets"] or 0),
+                "pct_share": round((a_total / total_maintenance) * 100, 1) if total_maintenance else 0.0,
+                "pct": 100.0 if a_total > 0 else 0.0,
             })
 
         return {
@@ -683,18 +694,14 @@ class AppHandler(BaseHTTPRequestHandler):
             "active": active,
             "in_maintenance": in_maintenance,
             "retired": retired,
+            "computing_assets": computing_pool,
+            "other_assets": other_assets,
             "maintenance_this_month": events_this_month,
             "total_maintenance": total_maintenance,
+            "total_preventivo": total_preventivo,
+            "total_correctivo": total_correctivo,
             "inventario_hv_count": inventario_hv_count,
             "period": {"from": date_from, "to": date_to},
-            "coverage": {
-                "total_computing_assets": computing_pool,
-                "maintained_assets": maintained_assets,
-                "preventive_assets": preventive_assets,
-                "pending_assets": max(0, computing_pool - maintained_assets),
-                "coverage_pct": coverage_pct,
-                "preventive_pct": preventive_pct,
-            },
             "by_technician": by_technician,
             "by_type": by_type,
             "by_area": by_area,
