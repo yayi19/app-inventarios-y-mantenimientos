@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS users (
   created_at VARCHAR(40) NOT NULL,
 
   -- SE AGREGA RESTICCION
-  PRIMARY KEY (id),
+  PRIMARY KEY (user_id),
 UNIQUE KEY uq_users_username (username),
 CONSTRAINT chk_users_role CHECK (role IN ('admin', 'operator', 'reader'))
 ) ENGINE=InnoDB;
@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   PRIMARY KEY (session_id),
   KEY idx_sessions_user_id (user_id),
   CONSTRAINT fk_sessions_user FOREIGN KEY (user_id)
-    REFERENCES users (id) ON DELETE CASCADE
+    REFERENCES users (user_id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
 
 -- se ajusta assets
@@ -83,9 +83,9 @@ CREATE TABLE IF NOT EXISTS assets (
   CONSTRAINT chk_assets_status
     CHECK (status IN ('Activo', 'En mantenimiento', 'Baja')),
   CONSTRAINT fk_assets_created_by FOREIGN KEY (created_by)
-    REFERENCES users (id) ON DELETE SET NULL,
+    REFERENCES users (user_id) ON DELETE SET NULL,
   CONSTRAINT fk_assets_updated_by FOREIGN KEY (updated_by)
-    REFERENCES users (id) ON DELETE SET NULL
+    REFERENCES users (user_id) ON DELETE SET NULL
 ) ENGINE=InnoDB;
 
 -- no se requiere mas foreign keys por el momento
@@ -112,6 +112,6 @@ CREATE TABLE IF NOT EXISTS maintenance (
   CONSTRAINT fk_maintenance_asset FOREIGN KEY (asset_id)
     REFERENCES assets (id) ON DELETE RESTRICT,
   CONSTRAINT fk_maintenance_entered_by FOREIGN KEY (entered_by)
-    REFERENCES users (id) ON DELETE SET NULL
+    REFERENCES users (user_id) ON DELETE SET NULL
 ) ENGINE=InnoDB;
 
