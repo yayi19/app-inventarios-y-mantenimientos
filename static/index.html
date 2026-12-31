@@ -26,7 +26,7 @@
 
   <div id="app-view" class="app-shell" hidden>
     <header class="topbar">
-      <a class="brand" href="#inicio" data-view-link="inicio" aria-label="Ir al resumen">
+      <a class="brand" href="#inicio" data-view="inicio" aria-label="Ir al resumen">
         <span class="brand-mark small">IT</span>
         <span><strong>Inventario de equipos</strong><small>Registro y mantenimiento</small></span>
       </a>
@@ -37,7 +37,9 @@
       <aside class="sidebar" aria-label="Navegación principal">
         <p class="nav-heading">GESTIÓN</p>
         <button class="nav-item selected" type="button" data-view="inicio"><span>▦</span> Resumen</button>
-        <button class="nav-item" type="button" data-view="inventario"><span>▤</span> Inventario</button>
+        <button class="nav-item" type="button" data-view="registro-mantenimientos"><span>▤</span> Registro de mantenimientos</button>
+        <button class="nav-item" type="button" data-view="inventario"><span>◫</span> Inventario</button>
+        <button class="nav-item" type="button" data-view="inventario-bajas"><span>⌧</span> Inventario de bajas</button>
         <button class="nav-item" type="button" data-view="mantenimientos"><span>⚙</span> Mantenimientos</button>
         <button class="nav-item" type="button" data-view="informes"><span>▥</span> Informes</button>
         <button id="users-nav" class="nav-item" type="button" data-view="usuarios" hidden><span>♙</span> Usuarios</button>
@@ -46,29 +48,122 @@
 
       <main class="main-content">
         <section id="view-inicio" class="view active" aria-labelledby="title-inicio">
-          <div class="page-heading"><div><p class="eyebrow">Vista general</p><h1 id="title-inicio">Resumen</h1><p class="muted">Estado del inventario y actividad reciente.</p></div><button class="button primary" type="button" data-open-asset>+ Registrar equipo</button></div>
-          <div class="stat-grid">
-            <article class="stat-card"><span>Equipos registrados</span><strong id="stat-assets">0</strong><small>Inventario total</small></article>
-            <article class="stat-card"><span>Activos</span><strong id="stat-active">0</strong><small>Disponibles para uso</small></article>
-            <article class="stat-card"><span>En mantenimiento</span><strong id="stat-repair">0</strong><small>Estado actual</small></article>
-            <article class="stat-card"><span>Intervenciones del mes</span><strong id="stat-month">0</strong><small>Preventivos y correctivos</small></article>
+          <div class="page-heading">
+            <div>
+              <p class="eyebrow">Vista general</p>
+              <h1 id="title-inicio">Resumen</h1>
+              <p class="muted">Estado del inventario, avance de mantenimientos por técnico y actividad reciente.</p>
+            </div>
+            <div class="heading-actions">
+              <select id="summary-period" aria-label="Periodo de estadísticas">
+                <option value="all">Todo el histórico</option>
+                <option value="year">Este año</option>
+                <option value="month">Este mes</option>
+                <option value="30d">Últimos 30 días</option>
+              </select>
+              <button class="button secondary" type="button" data-open-maintenance>+ Mantenimiento</button>
+              <button class="button primary" type="button" data-open-asset>+ Registrar equipo</button>
+            </div>
           </div>
+
+          <div class="stat-grid">
+            <article class="stat-card">
+              <span>Equipos registrados</span>
+              <strong id="stat-assets">0</strong>
+              <small id="stat-assets-sub">0 activos · 0 baja</small>
+            </article>
+            <article class="stat-card">
+              <span>Avance de mantenimientos</span>
+              <strong id="stat-coverage">0%</strong>
+              <div id="stat-coverage-bar" class="mini-progress" aria-hidden="true"></div>
+              <small id="stat-coverage-sub">0 de 0 equipos atendidos</small>
+            </article>
+            <article class="stat-card">
+              <span>En mantenimiento</span>
+              <strong id="stat-repair">0</strong>
+              <small id="stat-repair-sub">Estado actual</small>
+            </article>
+            <article class="stat-card">
+              <span>Mantenimientos realizados</span>
+              <strong id="stat-month">0</strong>
+              <small id="stat-month-sub">0 en el mes actual</small>
+            </article>
+          </div>
+
+          <section class="dashboard-panel" aria-labelledby="title-tech-stats">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">Estadísticas por técnico (solo equipos de cómputo)</p>
+                <h2 id="title-tech-stats">Avance de mantenimientos por técnico</h2>
+              </div>
+              <div class="chart-legend" aria-label="Leyenda de tipos">
+                <span class="legend-item"><i class="swatch swatch-prev"></i>Preventivo</span>
+                <span class="legend-item"><i class="swatch swatch-corr"></i>Correctivo</span>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="stats-table">
+                <thead>
+                  <tr>
+                    <th>Técnico</th>
+                    <th class="num">Preventivo</th>
+                    <th class="num">Correctivo</th>
+                    <th class="num">Total mant.</th>
+                    <th>Participación (%)</th>
+                    <th class="num">Avance cómputo</th>
+                  </tr>
+                </thead>
+                <tbody id="tech-stats-table">
+                  <tr><td colspan="6" class="empty">Cargando estadísticas...</td></tr>
+                </tbody>
+                <tfoot id="tech-stats-foot" hidden></tfoot>
+              </table>
+            </div>
+          </section>
+
+          <div class="dashboard-grid-2">
+            <section class="dashboard-panel" aria-labelledby="title-type-stats">
+              <div class="panel-heading">
+                <div>
+                  <p class="eyebrow">Distribución (Preventivo y Correctivo)</p>
+                  <h2 id="title-type-stats">Por tipo de mantenimiento</h2>
+                </div>
+              </div>
+              <div id="type-chart-wrap" class="donut-layout">
+                <p class="empty">Sin datos para este periodo.</p>
+              </div>
+            </section>
+
+            <section class="dashboard-panel" aria-labelledby="title-area-stats">
+              <div class="panel-heading">
+                <div>
+                  <p class="eyebrow">Cobertura en equipos de cómputo</p>
+                  <h2 id="title-area-stats">Avance por área</h2>
+                </div>
+                <span class="panel-meta">Top 10 áreas</span>
+              </div>
+              <div id="area-stats-list" class="area-progress-list">
+                <p class="empty">Sin datos de áreas.</p>
+              </div>
+            </section>
+          </div>
+
           <div class="section-heading"><div><p class="eyebrow">Última actividad</p><h2>Mantenimientos recientes</h2></div><button class="text-button" data-view="informes" type="button">Ver informe →</button></div>
           <div class="table-wrap"><table><thead><tr><th>Fecha</th><th>Equipo</th><th>Tipo</th><th>Técnico</th><th>Registrado por</th></tr></thead><tbody id="recent-table"><tr><td colspan="5" class="empty">Aún no hay intervenciones.</td></tr></tbody></table></div>
         </section>
 
-        <section id="view-inventario" class="view" aria-labelledby="title-inventario">
-          <div class="page-heading"><div><p class="eyebrow">Activos de tecnología</p><h1 id="title-inventario">Inventario</h1><p class="muted">Registra todos los equipos, tengan o no mantenimientos.</p></div><button class="button primary" type="button" data-open-asset>+ Registrar equipo</button></div>
-          <div class="toolbar"><label class="search-box"><span>⌕</span><input id="asset-search" type="search" placeholder="Buscar hostname, serial, placa o área"></label><select id="asset-status-filter" aria-label="Filtrar por estado"><option value="">Todos los estados</option><option>Activo</option><option>En mantenimiento</option><option>Baja</option></select><button id="export-assets" class="button secondary" type="button">Exportar CSV</button></div>
-          <div class="table-wrap"><table><thead><tr><th>Hostname / código</th><th>Equipo</th><th>Serial</th><th>Ubicación</th><th>Estado</th><th></th></tr></thead><tbody id="assets-table"></tbody></table></div>
+        <section id="view-registro-mantenimientos" class="view" aria-labelledby="title-registro-mantenimientos">
+          <div class="page-heading"><div><p class="eyebrow">Control de mantenimientos</p><h1 id="title-registro-mantenimientos">Registro de mantenimientos</h1><p class="muted">Equipos registrados con su placa, ubicación y técnico responsable del mantenimiento.</p></div><button class="button primary" type="button" data-open-asset>+ Registrar equipo</button></div>
+          <div class="toolbar"><label class="search-box"><span>⌕</span><input id="asset-search" type="search" placeholder="Buscar hostname, placa, serial, área o técnico"></label><select id="asset-status-filter" aria-label="Filtrar por estado"><option value="">Todos los estados</option><option>Activo</option><option>En mantenimiento</option><option>Baja</option></select><button id="export-assets" class="button secondary" type="button">Exportar CSV</button></div>
+          <div class="table-wrap"><table><thead><tr><th>Hostname</th><th>Placa</th><th>Equipo</th><th>Serial</th><th>Ubicación</th><th>Técnico mantenimiento</th><th>Estado</th><th></th></tr></thead><tbody id="assets-table"></tbody></table></div>
           <p class="table-footnote" id="assets-count"></p>
           <div id="asset-form-wrap" class="form-panel" hidden>
-            <div class="section-heading"><div><p class="eyebrow">Datos del activo</p><h2 id="asset-form-title">Registrar equipo</h2></div><button id="cancel-asset" class="icon-button" type="button" aria-label="Cerrar formulario">×</button></div>
+            <div class="section-heading"><div><p class="eyebrow">Datos del equipo</p><h2 id="asset-form-title">Registrar equipo</h2></div><button id="cancel-asset" class="icon-button" type="button" aria-label="Cerrar formulario">×</button></div>
             <form id="asset-form">
               <input id="asset-id" type="hidden">
               <div class="form-grid">
-                <label>Tipo de equipo *<select name="asset_type" required><option value="">Selecciona</option><option>Desktop</option><option>Mini PC</option><option>All in One</option><option>Portátil</option><option>Workstation</option><option>Otro</option></select></label>
-                <label>Código de activo<input name="asset_code"></label>
+                <label>Tipo de equipo *<select name="asset_type" required><option value="">Selecciona</option><option>Desktop</option><option>Mini PC</option><option>All in One</option><option>Portátil</option><option>Workstation</option><option>Televisor</option><option>Teléfono</option><option>Otro</option></select></label>
+                <label>Placa<input name="asset_code"></label>
                 <label>Hostname<input name="hostname"></label>
                 <label>Serial del equipo<input name="serial"></label>
                 <label>Marca<input name="brand"></label>
@@ -81,7 +176,7 @@
                 <label>Estado<select name="status"><option>Activo</option><option>En mantenimiento</option><option>Baja</option></select></label>
                 <label>Monitor / modelo<input name="monitor_model"></label>
                 <label>Serial monitor<input name="monitor_serial"></label>
-                <label>Placa de activo del monitor<input name="monitor_asset_code"></label>
+                <label>Placa del monitor<input name="monitor_asset_code"></label>
                 <label>Torre<input name="tower"></label>
                 <label>Piso<input name="floor"></label>
                 <label>Área<input name="area"></label>
@@ -96,6 +191,24 @@
               <div class="form-actions"><button class="button secondary" id="cancel-asset-bottom" type="button">Cancelar</button><button class="button primary" type="submit">Guardar equipo</button></div>
               <p id="asset-error" class="form-error" role="alert"></p>
             </form>
+          </div>
+        </section>
+
+        <section id="view-inventario" class="view" aria-labelledby="title-inventario">
+          <div class="page-heading"><div><p class="eyebrow">Activos de tecnología</p><h1 id="title-inventario">Inventario</h1><p class="muted">Inventario general de equipos basado en el archivo maestro de inventario.</p></div></div>
+          <div class="placeholder-card">
+            <span class="placeholder-badge">En preparación</span>
+            <h2>Módulo de Inventario general</h2>
+            <p class="muted">Este apartado se configurará con la estructura y campos del archivo de inventario general cuando lo compartas.</p>
+          </div>
+        </section>
+
+        <section id="view-inventario-bajas" class="view" aria-labelledby="title-inventario-bajas">
+          <div class="page-heading"><div><p class="eyebrow">Control de activos retirados</p><h1 id="title-inventario-bajas">Inventario de bajas</h1><p class="muted">Gestión y seguimiento de equipos dados de baja.</p></div></div>
+          <div class="placeholder-card">
+            <span class="placeholder-badge">En preparación</span>
+            <h2>Módulo de Inventario de bajas</h2>
+            <p class="muted">Este apartado se implementará con las columnas, reglas y flujo de la macro de bajas cuando la compartas.</p>
           </div>
         </section>
 

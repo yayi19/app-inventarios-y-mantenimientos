@@ -4,14 +4,15 @@ Aplicativo web interno inicial para registrar activos de tecnología y mantener 
 
 ## Qué contiene
 
-- Inventario independiente de mantenimientos, con alta y edición de equipos.
-- Búsqueda por hostname, serial, código de activo, marca, modelo y área.
-- Registro de mantenimientos preventivos, correctivos e inventario/hoja de vida.
-- Informe filtrable por fecha y tipo, imprimible o guardable como PDF desde el navegador.
-- Exportación CSV del inventario y del historial.
-- Inicio de sesión, permisos de administrador, operador y consulta.
-- Base SQLite guardada localmente en `data/inventario.sqlite3`.
-- Importador de la hoja `Invent Mantenimiento Equipos` del registro histórico.
+- **Resumen estadístico**: indicadores generales, cobertura de mantenimientos reales (`Preventivo` y `Correctivo`) sobre equipos de cómputo activos (excluyendo `Inventario y HV` y periféricos como teléfonos o televisores de las gráficas), cuadro de avance con porcentajes por técnico, distribución por tipo de mantenimiento, avance por área (Top 10) y filtro por periodo.
+- **Registro de mantenimientos**: listado basado en el archivo de mantenimientos con columnas separadas de **Hostname** y **Placa**, columna de **Técnico mantenimiento** (última intervención registrada), búsqueda por hostname, placa, serial, área o técnico, y alta/edición de equipos.
+- **Inventario** e **Inventario de bajas**: apartados independientes preparados para integrarse con el archivo maestro de inventario y la macro de bajas.
+- **Mantenimientos**: registro de mantenimientos preventivos, correctivos e inventario/hoja de vida asociados a cada equipo.
+- **Informes**: consulta filtrable por fecha y tipo, imprimible o guardable como PDF desde el navegador.
+- **Exportación CSV**: descarga del registro de mantenimientos y del historial de intervenciones.
+- **Seguridad y acceso**: inicio de sesión con contraseñas cifradas (`bcrypt`), sesiones firmadas y roles de administrador, operador y consulta.
+- **Base de datos**: MySQL compartida; SQLite se conserva como respaldo local y no se elimina automáticamente.
+- **Importador Excel**: carga de la hoja `Invent Mantenimiento Equipos` del registro histórico.
 
 La ficha del equipo conserva datos de inventario y configuración. Cada mantenimiento se guarda aparte y queda enlazado con el equipo. Las hojas de vida y formatos de mantenimiento que compartiste sirven como referencia para esos campos; el importador solo carga los registros del archivo de registro.
 
@@ -25,38 +26,20 @@ El servidor de la aplicación usa la biblioteca estándar de Python. `openpyxl` 
 
 ## Primera configuración en la PC dedicada
 
-1. Copia esta carpeta a una ubicación local de la PC dedicada. No guardes la base SQLite en una carpeta de red compartida.
-2. La base incluida ya contiene los registros del Excel y el servidor usa solo bibliotecas estándar de Python. No necesitas instalar `requirements.txt` para arrancar.
+1. En MySQL Workbench ejecuta crear_bd_mysql.sql. La app verifica las tablas y no crea ni altera el esquema.
+2. Crea un usuario dedicado de MySQL con permisos SELECT, INSERT y UPDATE sobre inventario_mantenimiento.*.
+3. En PowerShell, desde la carpeta del proyecto, instala dependencias y configura la conexión. Mantén la contraseña en la sesión de PowerShell, no en archivos del repositorio:
+   - .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+   - $env:DB_HOST = "127.0.0.1"
+   - $env:DB_PORT = "3306"
+   - $env:DB_NAME = "inventario_mantenimiento"
+   - $env:DB_USER = "inventario_app"
+   - $env:DB_PASSWORD = "CONTRASEÑA_DE_MYSQL"
+4. Crea el administrador con .\.venv\Scripts\python.exe app.py create-user admin admin.
+5. Inicia la app con .\.venv\Scripts\python.exe app.py. Para abrirla en la red interna, configura APP_HOST, APP_PORT, APP_CERTFILE y APP_KEYFILE como ya se indica más abajo en el README.
+6. Los computadores autorizados abren https://IP-DE-LA-PC-DEDICADA:8080.
 
-3. Crea el usuario administrador. La contraseña se solicita sin mostrarla en pantalla:
-
-   ```powershell
-   py app.py create-user admin admin
-   ```
-
-4. Para cada compañero autorizado, crea una cuenta individual:
-
-   ```powershell
-   py app.py create-user usuario operator
-   ```
-
-   Roles disponibles: `admin` administra cuentas, `operator` registra y edita, `reader` consulta.
-
-5. Inicia el servidor para que escuche en la red privada:
-
-   ```powershell
-   $env:APP_HOST = "0.0.0.0"
-   $env:APP_PORT = "8080"
-   $env:APP_CERTFILE = "C:\certificados\inventario.crt"
-   $env:APP_KEYFILE = "C:\certificados\inventario.key"
-   py app.py
-   ```
-
-   Solicita el certificado TLS al equipo de sistemas. La aplicación no inicia escuchando en la red si no se configuran el certificado y su clave.
-
-6. En los computadores autorizados, abre `https://IP-DE-LA-PC-DEDICADA:8080`. Para consultar la IP del servidor, ejecuta `ipconfig` en la PC dedicada.
-
-La ventana de PowerShell debe permanecer abierta mientras se use la aplicación. Para detenerla, presiona `Ctrl+C`.
+SQLite se conserva como respaldo local. Sus registros no se copian automáticamente a MySQL; la app mostrará los registros existentes en MySQL. No borres el respaldo hasta migrar y verificar los datos.
 
 ## Importar el registro Excel
 
@@ -82,3 +65,26 @@ La base incluida ya tiene cargadas las 187 filas del registro compartido. Si vue
 ## Alcance de esta versión
 
 No incluye firma digital, adjuntos de fotos, mantenimiento de impresoras/otros dispositivos con listas específicas, ni sincronización con otros sistemas. El historial se consulta y exporta; las correcciones de una fila histórica se hacen agregando una intervención con la información correcta. Los cambios al inventario y las intervenciones guardan la cuenta que los registró.
+
+
+## Conexión MySQL
+
+La aplicación usa la base creada manualmente con `crear_bd_mysql.sql`; al iniciar solo verifica que existan las tablas `users`, `sessions`, `assets` y `maintenance`. Instala las dependencias con `python -m pip install -r requirements.txt` y configura en PowerShell `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER` y `DB_PASSWORD`. No guardes la contraseña en el repositorio. Usa un usuario de MySQL dedicado con permisos SELECT, INSERT y UPDATE sobre esa base.
+
+Las cookies se firman con una clave local ignorada por Git (`data/session-secret.key`); MySQL guarda solo el identificador de sesión y sus metadatos. El acceso vence en 15 minutos y se renueva hasta el vencimiento absoluto de 8 horas. SQLite se conserva como copia de respaldo; no la elimines hasta migrar y verificar sus registros.
+
+
+## Migrar el respaldo SQLite
+
+Con la app detenida y las variables DB_* configuradas, ejecuta .\.venv\Scripts\python.exe migrar_sqlite_mysql.py. El script abre data\inventario.sqlite3 en solo lectura, requiere que MySQL no tenga activos ni mantenimientos, asocia usuarios por username (conserva el admin creado en MySQL), copia activos e intervenciones, y no migra sesiones. El respaldo SQLite no se elimina.
+
+## Cambios recientes
+
+- **Panel Resumen con estadísticas de avance**:
+  - Se amplió `GET /api/summary` (`app.py`) para calcular cobertura general, avance y porcentajes por técnico, distribución por tipo de mantenimiento y cobertura por área únicamente con mantenimientos reales (`Preventivo` y `Correctivo`) sobre equipos de cómputo (`Desktop`, `Mini PC`, `All in One`, `Portátil`, `Workstation`), dejando `Inventario y HV` como conteo informativo aparte para no distorsionar las gráficas.
+  - Se agregaron gráficas y barras en SVG puro en `static/index.html`, `static/app.js` y `static/app.css` para mantener compatibilidad con la cabecera CSP `style-src 'self'`.
+  - Se corrigió el botón `+ Registrar equipo` en Resumen y el enlace del logo superior para navegar correctamente entre vistas, y se añadió el acceso rápido `+ Mantenimiento`.
+- **Reorganización de módulos y Registro de mantenimientos**:
+  - Se renombró el módulo basado en el historial a **Registro de mantenimientos** y se crearon los apartados independientes **Inventario** e **Inventario de bajas** en la barra lateral.
+  - En **Registro de mantenimientos** se separaron las columnas **Hostname** y **Placa** (renombrando *Código de activo* a *Placa*), se agregó la columna **Técnico mantenimiento** consultando la última intervención en `maintenance`, y se habilitó el filtro de búsqueda y la exportación CSV con estos campos.
+

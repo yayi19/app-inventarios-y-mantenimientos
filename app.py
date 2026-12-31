@@ -9,11 +9,15 @@ import hmac
 import json
 import os
 import secrets
-import sqlite3
+import uuid
+import base64
+import mysql.connector
+from mysql.connector import IntegrityError
 import ssl
 import sys
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -34,113 +38,116 @@ from http.server import ThreadingHTTPServer
 ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "static"
 DATA = ROOT / "data"
-DB_PATH = DATA / "inventario.sqlite3"
 HOST = os.environ.get("APP_HOST", "127.0.0.1")
 PORT = int(os.environ.get("APP_PORT", "8080"))
 COOKIE_NAME = "inventario_session"
-SESSION_HOURS = 10
+ACCESS_MINUTES = 15
+REFRESH_HOURS = 8
+REFRESH_COOKIE_NAME = "inventario_refresh"
 PASSWORD_ITERATIONS = 310_000
 ASSET_STATUSES = {"Activo", "En mantenimiento", "Baja"}
 MAINTENANCE_TYPES = {"Preventivo", "Correctivo", "Inventario y HV"}
+# Solo Preventivo y Correctivo cuentan como mantenimientos reales en estadísticas y gráficas.
+REAL_MAINTENANCE_TYPES = ("Preventivo", "Correctivo")
+# Tipos de activos considerados equipos de cómputo para calcular cobertura de mantenimientos.
+COMPUTING_ASSET_TYPES = (
+    "desktop",
+    "mini pc",
+    "all in one",
+    "portátil",
+    "portatil",
+    "workstation",
+    "equipo de escritorio",
+    "equipo portatil",
+    "equipo portátil",
+    "equipo todo en uno",
+)
 
+
+class DBRow(dict):
+    """Fila de resultado de BD compatible con acceso por índice (row[0]) y por nombre (row['col'])."""
+    def __getitem__(self, key):
+        return list(self.values())[key] if isinstance(key, int) else super().__getitem__(key)
+
+class DBResult:
+    """Envoltorio ligero del cursor MySQL que devuelve filas como DBRow."""
+    def __init__(self, cursor): self.cursor, self.lastrowid = cursor, cursor.lastrowid
+    def fetchone(self):
+        row = self.cursor.fetchone()
+        return DBRow(row) if row is not None else None
+    def fetchall(self): return [DBRow(row) for row in self.cursor.fetchall()]
+
+class MySQLConnection:
+    """Adaptador de conexión MySQL que traduce placeholders `?` a `%s` y gestiona transacciones."""
+    def __init__(self, connection): self.connection = connection
+    def execute(self, sql, params=()):
+        """Ejecuta una consulta SQL parametrizada y retorna un DBResult."""
+        cursor = self.connection.cursor(dictionary=True)
+        values = tuple(mysql_value(v) for v in params)
+        cursor.execute(sql.replace("?", "%s"), values)
+        return DBResult(cursor)
+    def commit(self): self.connection.commit()
+    def rollback(self): self.connection.rollback()
+    def close(self): self.connection.close()
+
+def mysql_value(value):
+    """Convierte cadenas ISO-8601 UTC a datetime naive UTC compatible con columnas DATETIME de MySQL."""
+    if isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})", value):
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc).replace(tzinfo=None)
+    return value
 
 @contextmanager
 def connect_db():
-    DATA.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(DB_PATH, timeout=15)
-    db.row_factory = sqlite3.Row
-    db.execute("PRAGMA foreign_keys = ON")
+    """Abre una conexión transaccional a MySQL usando variables de entorno DB_* (commit/rollback automático)."""
+    password = os.environ.get("DB_PASSWORD")
+    if not password: raise RuntimeError("Falta DB_PASSWORD; configúrala en PowerShell.")
+    conn = mysql.connector.connect(host=os.environ.get("DB_HOST", "127.0.0.1"),
+        port=int(os.environ.get("DB_PORT", "3306")), database=os.environ.get("DB_NAME", "inventario_mantenimiento"),
+        user=os.environ.get("DB_USER", "inventario_app"), password=password, charset="utf8mb4", autocommit=False)
+    db = MySQLConnection(conn)
     try:
         yield db
         db.commit()
     except Exception:
         db.rollback()
         raise
-    finally:
-        db.close()
+    finally: db.close()
 
-
-def init_db() -> None:
+def init_db():
+    """Verifica que las 4 tablas principales existan en MySQL antes de iniciar el servidor."""
     with connect_db() as db:
-        db.execute("PRAGMA journal_mode = WAL")
-        db.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS users (
-                id INTEGER PRIMARY KEY,
-                username TEXT NOT NULL UNIQUE COLLATE NOCASE,
-                display_name TEXT NOT NULL,
-                password_hash TEXT NOT NULL,
-                role TEXT NOT NULL DEFAULT 'operator' CHECK (role IN ('admin','operator','reader')),
-                active INTEGER NOT NULL DEFAULT 1,
-                created_at TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS sessions (
-                token_hash TEXT PRIMARY KEY,
-                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                expires_at TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS assets (
-                id INTEGER PRIMARY KEY,
-                asset_code TEXT,
-                asset_type TEXT NOT NULL,
-                brand TEXT,
-                model TEXT,
-                processor TEXT,
-                ram TEXT,
-                ram_type TEXT,
-                storage TEXT,
-                operating_system TEXT,
-                hostname TEXT,
-                serial TEXT UNIQUE,
-                monitor_model TEXT,
-                monitor_serial TEXT,
-                monitor_asset_code TEXT,
-                tower TEXT,
-                floor TEXT,
-                area TEXT,
-                physical_location TEXT,
-                assigned_to TEXT,
-                status TEXT NOT NULL DEFAULT 'Activo',
-                acquired_on TEXT,
-                warranty_until TEXT,
-                software TEXT,
-                other_devices TEXT,
-                notes TEXT,
-                legacy_source_key TEXT UNIQUE,
-                created_by INTEGER REFERENCES users(id),
-                updated_by INTEGER REFERENCES users(id),
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS maintenance (
-                id INTEGER PRIMARY KEY,
-                asset_id INTEGER NOT NULL REFERENCES assets(id),
-                maintenance_date TEXT,
-                maintenance_type TEXT NOT NULL,
-                requester TEXT,
-                technician TEXT NOT NULL,
-                intake_checks TEXT,
-                diagnosis TEXT,
-                work_performed TEXT NOT NULL,
-                final_checks TEXT,
-                recommendations TEXT,
-                observations TEXT,
-                source_key TEXT UNIQUE,
-                entered_by INTEGER REFERENCES users(id),
-                created_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_assets_hostname ON assets(hostname);
-            CREATE INDEX IF NOT EXISTS idx_assets_status ON assets(status);
-            CREATE INDEX IF NOT EXISTS idx_maintenance_date ON maintenance(maintenance_date);
-            CREATE INDEX IF NOT EXISTS idx_maintenance_asset ON maintenance(asset_id);
-            """
-        )
-        asset_columns = {row[1] for row in db.execute("PRAGMA table_info(assets)").fetchall()}
-        if "updated_by" not in asset_columns:
-            db.execute("ALTER TABLE assets ADD COLUMN updated_by INTEGER REFERENCES users(id)")
+        row = db.execute("""SELECT COUNT(*) AS n FROM information_schema.tables
+            WHERE table_schema=DATABASE() AND table_name IN ('users','sessions','assets','maintenance')""").fetchone()
+        if row["n"] != 4: raise SystemExit("Faltan tablas. Ejecuta crear_bd_mysql.sql en Workbench.")
 
+def session_secret():
+    """Obtiene o genera la clave local para firmar cookies de sesión (HMAC-SHA256)."""
+    configured = os.environ.get("APP_SESSION_SECRET")
+    if configured: return configured.encode()
+    DATA.mkdir(parents=True, exist_ok=True)
+    keyfile = DATA / "session-secret.key"
+    if not keyfile.exists(): keyfile.write_bytes(secrets.token_bytes(48))
+    return keyfile.read_bytes()
+
+def signed_cookie(kind, sid, version, expiry):
+    """Genera un token de cookie firmado con tipo ('access'|'refresh'), id de sesión, versión y expiración."""
+    body = base64.urlsafe_b64encode(f"{kind}|{sid}|{version}|{int(expiry.timestamp())}".encode()).rstrip(b"=")
+    sig = hmac.new(session_secret(), body, hashlib.sha256).digest()
+    return (body+b"."+base64.urlsafe_b64encode(sig).rstrip(b"=")).decode()
+
+def parse_signed_cookie(value, expected_kind):
+    """Valida firma y vigencia de una cookie firmada; devuelve (sid, version, expiry) o None."""
+    try:
+        body, sig = value.encode("ascii").split(b".", 1)
+        sig = base64.urlsafe_b64decode(sig+b"="*(-len(sig)%4))
+        if not hmac.compare_digest(sig, hmac.new(session_secret(), body, hashlib.sha256).digest()): return None
+        kind, sid, version, expiry = base64.urlsafe_b64decode(body+b"="*(-len(body)%4)).decode().split("|")
+        if kind != expected_kind or int(expiry) <= int(datetime.now(timezone.utc).timestamp()): return None
+        return sid, int(version), datetime.fromtimestamp(int(expiry), timezone.utc)
+    except (ValueError, TypeError, UnicodeError): return None
 
 def verify_password(password: str, stored_hash: str) -> bool:
+    """Compara una contraseña en texto plano contra su hash bcrypt almacenado."""
     try:
         return bcrypt.checkpw(password.encode("utf-8"), stored_hash.encode("ascii"))
     except (ValueError, TypeError, AttributeError):
@@ -148,10 +155,12 @@ def verify_password(password: str, stored_hash: str) -> bool:
 
 
 def now_iso() -> str:
+    """Devuelve la fecha y hora actual en UTC con formato ISO-8601 sin microsegundos."""
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
 def clean_text(value: object, max_length: int = 2000) -> str | None:
+    """Normaliza espacios en blanco y recorta un texto opcional; devuelve None si queda vacío."""
     if value is None:
         return None
     result = " ".join(str(value).strip().split())
@@ -159,24 +168,34 @@ def clean_text(value: object, max_length: int = 2000) -> str | None:
 
 
 def required_text(value: object, label: str, max_length: int = 2000) -> str:
+    """Valida que un campo obligatorio tenga texto no vacío; lanza ValueError con mensaje amigable."""
     result = clean_text(value, max_length)
     if not result:
         raise ValueError(f"Completa el campo {label}.")
     return result
 
 
-def json_safe(row: sqlite3.Row | dict) -> dict:
-    return dict(row)
+def json_safe(row: dict) -> dict:
+    """Convierte fechas y valores Decimal de MySQL a tipos serializables en JSON."""
+    def convert(v: object) -> object:
+        if isinstance(v, (date, datetime)):
+            return v.isoformat()
+        if isinstance(v, Decimal):
+            return int(v) if v == int(v) else float(v)
+        return v
+    return {k: convert(v) for k, v in dict(row).items()}
 
 
 class AppHandler(BaseHTTPRequestHandler):
+    """Manejador HTTP principal: sirve los archivos estáticos y los endpoints REST `/api/*`."""
     server_version = "InventarioMantenimiento/1.0"
 
     def log_message(self, _format: str, *args: object) -> None:
-        # Keep request logs free of submitted form values.
+        """Registra método y ruta en consola sin exponer parámetros ni datos sensibles."""
         print(f"[{self.log_date_time_string()}] {self.command} {self.path.split('?')[0]}")
 
     def send_json(self, status: int, payload: object) -> None:
+        """Envía una respuesta JSON UTF-8 con cabecera Cache-Control: no-store."""
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -186,6 +205,7 @@ class AppHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def read_json(self) -> dict:
+        """Lee y valida el cuerpo JSON de una petición POST/PUT (límite 1 MB)."""
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError as exc:
@@ -202,6 +222,7 @@ class AppHandler(BaseHTTPRequestHandler):
         return data
 
     def session_token(self) -> str | None:
+        """Extrae el valor crudo de la cookie de acceso si está presente en la petición."""
         cookie = SimpleCookie()
         try:
             cookie.load(self.headers.get("Cookie", ""))
@@ -210,20 +231,24 @@ class AppHandler(BaseHTTPRequestHandler):
         except Exception:
             return None
 
-    def current_user(self) -> sqlite3.Row | None:
-        token = self.session_token()
-        if not token:
-            return None
-        token_hash = hashlib.sha256(token.encode("ascii", errors="ignore")).hexdigest()
+    def current_user(self) -> dict | None:
+        """Valida la cookie de acceso contra la tabla `sessions` y retorna el usuario activo."""
+        cookie = SimpleCookie()
+        try: cookie.load(self.headers.get("Cookie", ""))
+        except Exception: return None
+        morsel = cookie.get(COOKIE_NAME)
+        parsed = parse_signed_cookie(morsel.value, "access") if morsel else None
+        if not parsed: return None
+        sid, version, _ = parsed
         with connect_db() as db:
-            return db.execute(
-                """SELECT users.id, users.username, users.display_name, users.role
-                   FROM sessions JOIN users ON users.id=sessions.user_id
-                   WHERE sessions.token_hash=? AND sessions.expires_at>? AND users.active=1""",
-                (token_hash, now_iso()),
-            ).fetchone()
+            return db.execute("""SELECT u.user_id AS id,u.username,u.display_name,u.role
+                FROM sessions s JOIN users u ON u.user_id=s.user_id
+                WHERE s.session_id=? AND s.refresh_version=? AND s.revoked_at IS NULL
+                AND s.access_expires_at>UTC_TIMESTAMP(6) AND s.refresh_expires_at>UTC_TIMESTAMP(6) AND u.active=1""",
+                (sid,version)).fetchone()
 
-    def require_user(self, admin: bool = False, write: bool = False) -> sqlite3.Row | None:
+    def require_user(self, admin: bool = False, write: bool = False) -> dict | None:
+        """Verifica autenticación y permisos (`admin` o `write`); responde 401/403 si no cumple."""
         user = self.current_user()
         if not user:
             self.send_json(HTTPStatus.UNAUTHORIZED, {"error": "Inicia sesión para continuar."})
@@ -237,6 +262,7 @@ class AppHandler(BaseHTTPRequestHandler):
         return user
 
     def do_GET(self) -> None:
+        """Enruta peticiones GET hacia la API (`/api/*`) o hacia archivos estáticos (`static/`)."""
         parsed = urlparse(self.path)
         path = unquote(parsed.path)
         if path.startswith("/api/"):
@@ -245,11 +271,14 @@ class AppHandler(BaseHTTPRequestHandler):
         self.serve_static(path)
 
     def do_POST(self) -> None:
+        """Enruta peticiones POST (autenticación, alta de equipos, mantenimientos y usuarios)."""
         path = urlparse(self.path).path
         try:
             data = self.read_json()
             if path == "/api/login":
                 self.login(data)
+            elif path == "/api/refresh":
+                self.refresh()
             elif path == "/api/logout":
                 self.logout()
             elif path == "/api/assets":
@@ -262,7 +291,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 self.send_json(HTTPStatus.NOT_FOUND, {"error": "Ruta no encontrada."})
         except ValueError as exc:
             self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-        except sqlite3.IntegrityError as exc:
+        except IntegrityError as exc:
             message = "No se pudo guardar: revisa si el serial o el nombre de usuario ya existe."
             print("Integrity error:", exc)
             self.send_json(HTTPStatus.CONFLICT, {"error": message})
@@ -271,6 +300,7 @@ class AppHandler(BaseHTTPRequestHandler):
             self.send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "Ocurrió un error al procesar la solicitud."})
 
     def do_PUT(self) -> None:
+        """Enruta peticiones PUT para actualizar equipos existentes (`/api/assets/<id>`)."""
         try:
             data = self.read_json()
             path = urlparse(self.path).path
@@ -280,13 +310,14 @@ class AppHandler(BaseHTTPRequestHandler):
                 self.send_json(HTTPStatus.NOT_FOUND, {"error": "Ruta no encontrada."})
         except ValueError as exc:
             self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-        except sqlite3.IntegrityError:
+        except IntegrityError:
             self.send_json(HTTPStatus.CONFLICT, {"error": "Ya existe un equipo con ese serial."})
         except Exception as exc:
             print("PUT error:", type(exc).__name__, str(exc))
             self.send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "Ocurrió un error al guardar el equipo."})
 
     def serve_static(self, path: str) -> None:
+        """Sirve archivos desde `static/` aplicando protección de ruta y cabeceras CSP estrictas."""
         relative = "index.html" if path in ("", "/") else path.lstrip("/")
         target = (STATIC / relative).resolve()
         try:
@@ -313,41 +344,63 @@ class AppHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def login(self, data: dict) -> None:
+        """Autentica usuario/contraseña, registra sesión en BD y emite cookies HttpOnly de acceso y refresco."""
         username = required_text(data.get("username"), "usuario", 80)
         password = required_text(data.get("password"), "contraseña", 256)
         with connect_db() as db:
-            user = db.execute("SELECT * FROM users WHERE username=? COLLATE NOCASE AND active=1", (username,)).fetchone()
+            user = db.execute("SELECT user_id,username,display_name,password_hash,role,active FROM users WHERE username=? AND active=1", (username,)).fetchone()
             if not user or not verify_password(password, user["password_hash"]):
-                self.send_json(HTTPStatus.UNAUTHORIZED, {"error": "Usuario o contraseña incorrectos."})
-                return
-            token = secrets.token_urlsafe(32)
-            token_hash = hashlib.sha256(token.encode("ascii")).hexdigest()
-            expires = (datetime.now(timezone.utc) + timedelta(hours=SESSION_HOURS)).replace(microsecond=0).isoformat()
-            db.execute("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)", (token_hash, user["id"], expires))
-        self.send_response(HTTPStatus.OK)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Cache-Control", "no-store")
+                self.send_json(HTTPStatus.UNAUTHORIZED, {"error": "Usuario o contraseña incorrectos."}); return
+            sid = str(uuid.uuid4()); now = datetime.now(timezone.utc)
+            access = now + timedelta(minutes=ACCESS_MINUTES); refresh = now + timedelta(hours=REFRESH_HOURS)
+            db.execute("INSERT INTO sessions(session_id,user_id,refresh_version,access_expires_at,refresh_expires_at,created_at,last_used_at) VALUES(?,?,0,?,?,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))", (sid,user["user_id"],access,refresh))
         secure = "; Secure" if os.environ.get("APP_COOKIE_SECURE") == "1" else ""
-        self.send_header("Set-Cookie", f"{COOKIE_NAME}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_HOURS * 3600}{secure}")
-        payload = json.dumps({"user": {"id": user["id"], "username": user["username"], "display_name": user["display_name"], "role": user["role"]}}, ensure_ascii=False).encode()
-        self.send_header("Content-Length", str(len(payload)))
-        self.end_headers()
-        self.wfile.write(payload)
+        self.send_response(HTTPStatus.OK); self.send_header("Content-Type","application/json; charset=utf-8"); self.send_header("Cache-Control","no-store")
+        self.send_header("Set-Cookie",f"{COOKIE_NAME}={signed_cookie('access',sid,0,access)}; HttpOnly; SameSite=Strict; Path=/; Max-Age={ACCESS_MINUTES*60}{secure}")
+        self.send_header("Set-Cookie",f"{REFRESH_COOKIE_NAME}={signed_cookie('refresh',sid,0,refresh)}; HttpOnly; SameSite=Strict; Path=/; Max-Age={REFRESH_HOURS*3600}{secure}")
+        payload=json.dumps({"user":{"id":user["user_id"],"username":user["username"],"display_name":user["display_name"],"role":user["role"]}},ensure_ascii=False).encode()
+        self.send_header("Content-Length",str(len(payload))); self.end_headers(); self.wfile.write(payload)
+
+    def refresh(self) -> None:
+        """Renueva la cookie de acceso rotando `refresh_version` si la sesión de refresco sigue vigente."""
+        cookies=SimpleCookie()
+        try: cookies.load(self.headers.get("Cookie",""))
+        except Exception: pass
+        morsel=cookies.get(REFRESH_COOKIE_NAME); parsed=parse_signed_cookie(morsel.value,"refresh") if morsel else None
+        if not parsed:
+            self.send_json(HTTPStatus.UNAUTHORIZED,{"error":"La sesión venció. Inicia sesión de nuevo."}); return
+        sid,version,_=parsed; now=datetime.now(timezone.utc); access=now+timedelta(minutes=ACCESS_MINUTES)
+        secure="; Secure" if os.environ.get("APP_COOKIE_SECURE")=="1" else ""
+        with connect_db() as db:
+            session=db.execute("SELECT user_id,refresh_expires_at,revoked_at FROM sessions WHERE session_id=? AND refresh_version=?",(sid,version)).fetchone()
+            if not session or session["revoked_at"] is not None or session["refresh_expires_at"]<=now.replace(tzinfo=None):
+                self.send_json(HTTPStatus.UNAUTHORIZED,{"error":"La sesión venció. Inicia sesión de nuevo."}); return
+            user=db.execute("SELECT active FROM users WHERE user_id=?",(session["user_id"],)).fetchone()
+            if not user or not user["active"]:
+                self.send_json(HTTPStatus.UNAUTHORIZED,{"error":"La cuenta está inactiva."}); return
+            new_version=version+1
+            db.execute("UPDATE sessions SET refresh_version=?,access_expires_at=?,last_used_at=UTC_TIMESTAMP(6) WHERE session_id=?",(new_version,access,sid))
+            refresh=session["refresh_expires_at"].replace(tzinfo=timezone.utc)
+        self.send_response(HTTPStatus.OK); self.send_header("Content-Type","application/json; charset=utf-8"); self.send_header("Cache-Control","no-store")
+        self.send_header("Set-Cookie",f"{COOKIE_NAME}={signed_cookie('access',sid,new_version,access)}; HttpOnly; SameSite=Strict; Path=/; Max-Age={ACCESS_MINUTES*60}{secure}")
+        self.send_header("Set-Cookie",f"{REFRESH_COOKIE_NAME}={signed_cookie('refresh',sid,new_version,refresh)}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max(0,int((refresh-now).total_seconds()))}{secure}")
+        self.send_header("Content-Length","2"); self.end_headers(); self.wfile.write(b"{}")
 
     def logout(self) -> None:
-        token = self.session_token()
-        if token:
-            token_hash = hashlib.sha256(token.encode("ascii", errors="ignore")).hexdigest()
-            with connect_db() as db:
-                db.execute("DELETE FROM sessions WHERE token_hash=?", (token_hash,))
-        self.send_response(HTTPStatus.OK)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Set-Cookie", f"{COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
-        self.send_header("Content-Length", "2")
-        self.end_headers()
-        self.wfile.write(b"{}")
+        """Revoca la sesión activa en BD y limpia las cookies de autenticación del navegador."""
+        cookies=SimpleCookie()
+        try: cookies.load(self.headers.get("Cookie",""))
+        except Exception: pass
+        morsel=cookies.get(COOKIE_NAME); parsed=parse_signed_cookie(morsel.value,"access") if morsel else None
+        if parsed:
+            with connect_db() as db: db.execute("UPDATE sessions SET revoked_at=UTC_TIMESTAMP(6) WHERE session_id=?",(parsed[0],))
+        self.send_response(HTTPStatus.OK); self.send_header("Content-Type","application/json; charset=utf-8")
+        self.send_header("Set-Cookie",f"{COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
+        self.send_header("Set-Cookie",f"{REFRESH_COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
+        self.send_header("Content-Length","2"); self.end_headers(); self.wfile.write(b"{}")
 
     def handle_api_get(self, path: str, query: dict[str, list[str]]) -> None:
+        """Atiende todos los endpoints GET de `/api/*` (sesión, resumen, equipos, mantenimientos, usuarios y CSV)."""
         if path == "/api/session":
             user = self.require_user()
             if user:
@@ -358,26 +411,32 @@ class AppHandler(BaseHTTPRequestHandler):
             return
         with connect_db() as db:
             if path == "/api/summary":
-                total = db.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
-                active = db.execute("SELECT COUNT(*) FROM assets WHERE status='Activo'").fetchone()[0]
-                in_maintenance = db.execute("SELECT COUNT(*) FROM assets WHERE status='En mantenimiento'").fetchone()[0]
-                this_month = date.today().strftime("%Y-%m")
-                events = db.execute("SELECT COUNT(*) FROM maintenance WHERE substr(maintenance_date,1,7)=? AND maintenance_type IN ('Preventivo','Correctivo')", (this_month,)).fetchone()[0]
-                self.send_json(HTTPStatus.OK, {"assets": total, "active": active, "in_maintenance": in_maintenance, "maintenance_this_month": events})
+                self.send_json(HTTPStatus.OK, self.build_summary(db, query))
                 return
             if path == "/api/assets":
+                # Obtiene los equipos del registro junto con el técnico, tipo y fecha de su último mantenimiento.
                 search = (query.get("q", [""])[0] or "").strip()
                 status = (query.get("status", [""])[0] or "").strip()
-                sql = "SELECT * FROM assets WHERE 1=1"
+                sql = """SELECT a.*,
+                         lm.technician AS last_technician,
+                         lm.maintenance_date AS last_maintenance_date,
+                         lm.maintenance_type AS last_maintenance_type
+                         FROM assets a
+                         LEFT JOIN (
+                             SELECT asset_id, technician, maintenance_date, maintenance_type,
+                                    ROW_NUMBER() OVER (PARTITION BY asset_id ORDER BY COALESCE(maintenance_date, '') DESC, id DESC) AS rn
+                             FROM maintenance
+                         ) lm ON lm.asset_id = a.id AND lm.rn = 1
+                         WHERE 1=1"""
                 params: list[object] = []
                 if search:
-                    sql += " AND (hostname LIKE ? OR serial LIKE ? OR asset_code LIKE ? OR brand LIKE ? OR model LIKE ? OR area LIKE ?)"
+                    sql += " AND (a.hostname LIKE ? OR a.serial LIKE ? OR a.asset_code LIKE ? OR a.brand LIKE ? OR a.model LIKE ? OR a.area LIKE ? OR lm.technician LIKE ?)"
                     like = f"%{search}%"
-                    params.extend([like] * 6)
+                    params.extend([like] * 7)
                 if status in ASSET_STATUSES:
-                    sql += " AND status=?"
+                    sql += " AND a.status=?"
                     params.append(status)
-                sql += " ORDER BY COALESCE(hostname,asset_code,serial), id LIMIT 1000"
+                sql += " ORDER BY COALESCE(a.hostname,a.asset_code,a.serial), a.id LIMIT 1000"
                 rows = db.execute(sql, params).fetchall()
                 self.send_json(HTTPStatus.OK, {"assets": [json_safe(r) for r in rows]})
                 return
@@ -391,7 +450,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 if not asset:
                     self.send_json(HTTPStatus.NOT_FOUND, {"error": "Equipo no encontrado."})
                     return
-                events = db.execute("SELECT maintenance.*, COALESCE(users.display_name, CASE WHEN maintenance.source_key IS NOT NULL THEN 'Importado desde Excel' END) AS entered_by_name FROM maintenance LEFT JOIN users ON users.id=maintenance.entered_by WHERE asset_id=? ORDER BY maintenance_date DESC, id DESC", (asset_id,)).fetchall()
+                events = db.execute("SELECT maintenance.*, COALESCE(users.display_name, CASE WHEN maintenance.source_key IS NOT NULL THEN 'Importado desde Excel' END) AS entered_by_name FROM maintenance LEFT JOIN users ON users.user_id=maintenance.entered_by WHERE asset_id=? ORDER BY maintenance_date DESC, id DESC", (asset_id,)).fetchall()
                 self.send_json(HTTPStatus.OK, {"asset": json_safe(asset), "maintenance": [json_safe(r) for r in events]})
                 return
             if path == "/api/maintenance":
@@ -400,7 +459,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 kind = (query.get("type", [""])[0] or "").strip()
                 sql = """SELECT m.*, a.hostname, a.asset_code, a.serial, a.asset_type, a.brand, a.model, a.area,
                          COALESCE(u.display_name, CASE WHEN m.source_key IS NOT NULL THEN 'Importado desde Excel' END) AS entered_by_name
-                         FROM maintenance m JOIN assets a ON a.id=m.asset_id LEFT JOIN users u ON u.id=m.entered_by WHERE 1=1"""
+                         FROM maintenance m JOIN assets a ON a.id=m.asset_id LEFT JOIN users u ON u.user_id=m.entered_by WHERE 1=1"""
                 params: list[object] = []
                 if date_from:
                     sql += " AND m.maintenance_date>=?"
@@ -419,23 +478,31 @@ class AppHandler(BaseHTTPRequestHandler):
                 if user["role"] != "admin":
                     self.send_json(HTTPStatus.FORBIDDEN, {"error": "Esta acción requiere una cuenta administradora."})
                     return
-                rows = db.execute("SELECT id,username,display_name,role,active,created_at FROM users ORDER BY username").fetchall()
+                rows = db.execute("SELECT user_id AS id,username,display_name,role,active,created_at FROM users ORDER BY username").fetchall()
                 self.send_json(HTTPStatus.OK, {"users": [json_safe(r) for r in rows]})
                 return
             if path == "/api/export/assets.csv":
+                # Exporta el registro de mantenimientos con Hostname y Placa separados e información del último técnico.
                 search = (query.get("q", [""])[0] or "").strip()
                 status = (query.get("status", [""])[0] or "").strip()
-                sql = "SELECT asset_code,asset_type,brand,model,processor,ram,ram_type,storage,operating_system,hostname,serial,monitor_model,monitor_serial,tower,floor,area,physical_location,assigned_to,status,acquired_on,warranty_until,software,notes FROM assets WHERE 1=1"
+                sql = """SELECT a.hostname,a.asset_code,a.asset_type,a.brand,a.model,a.processor,a.ram,a.ram_type,a.storage,a.operating_system,a.serial,a.monitor_model,a.monitor_serial,a.tower,a.floor,a.area,a.physical_location,lm.technician,lm.maintenance_type,lm.maintenance_date,a.assigned_to,a.status,a.acquired_on,a.warranty_until,a.software,a.notes
+                         FROM assets a
+                         LEFT JOIN (
+                             SELECT asset_id, technician, maintenance_type, maintenance_date,
+                                    ROW_NUMBER() OVER (PARTITION BY asset_id ORDER BY COALESCE(maintenance_date, '') DESC, id DESC) AS rn
+                             FROM maintenance
+                         ) lm ON lm.asset_id = a.id AND lm.rn = 1
+                         WHERE 1=1"""
                 params: list[object] = []
                 if search:
-                    sql += " AND (hostname LIKE ? OR serial LIKE ? OR asset_code LIKE ? OR brand LIKE ? OR model LIKE ? OR area LIKE ?)"
-                    params.extend([f"%{search}%"] * 6)
+                    sql += " AND (a.hostname LIKE ? OR a.serial LIKE ? OR a.asset_code LIKE ? OR a.brand LIKE ? OR a.model LIKE ? OR a.area LIKE ? OR lm.technician LIKE ?)"
+                    params.extend([f"%{search}%"] * 7)
                 if status in ASSET_STATUSES:
-                    sql += " AND status=?"
+                    sql += " AND a.status=?"
                     params.append(status)
-                rows = db.execute(sql + " ORDER BY asset_type,hostname", params).fetchall()
-                headers = ["Código activo", "Tipo", "Marca", "Modelo", "Procesador", "RAM", "Tipo RAM", "Almacenamiento", "Sistema operativo", "Hostname", "Serial", "Monitor", "Serial monitor", "Torre", "Piso", "Área", "Ubicación física", "Responsable", "Estado", "Fecha adquisición", "Fin garantía", "Software", "Notas"]
-                self.send_csv("inventario_equipos.csv", headers, rows)
+                rows = db.execute(sql + " ORDER BY a.asset_type,a.hostname", params).fetchall()
+                headers = ["Hostname", "Placa", "Tipo", "Marca", "Modelo", "Procesador", "RAM", "Tipo RAM", "Almacenamiento", "Sistema operativo", "Serial", "Monitor", "Serial monitor", "Torre", "Piso", "Área", "Ubicación física", "Técnico mantenimiento", "Último tipo", "Última fecha", "Responsable", "Estado", "Fecha adquisición", "Fin garantía", "Software", "Notas"]
+                self.send_csv("registro_mantenimientos.csv", headers, rows)
                 return
             if path == "/api/export/maintenance.csv":
                 date_from = (query.get("from", [""])[0] or "").strip()
@@ -443,7 +510,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 kind = (query.get("type", [""])[0] or "").strip()
                 sql = """SELECT m.maintenance_date,m.maintenance_type,a.asset_code,a.hostname,a.serial,a.asset_type,a.brand,a.model,m.requester,m.technician,m.diagnosis,m.work_performed,m.final_checks,m.recommendations,m.observations,
                                        COALESCE(u.display_name, CASE WHEN m.source_key IS NOT NULL THEN 'Importado desde Excel' END) AS registrado_por
-                                       FROM maintenance m JOIN assets a ON a.id=m.asset_id LEFT JOIN users u ON u.id=m.entered_by WHERE 1=1"""
+                                       FROM maintenance m JOIN assets a ON a.id=m.asset_id LEFT JOIN users u ON u.user_id=m.entered_by WHERE 1=1"""
                 params = []
                 if date_from:
                     sql += " AND m.maintenance_date>=?"
@@ -460,12 +527,186 @@ class AppHandler(BaseHTTPRequestHandler):
                 return
         self.send_json(HTTPStatus.NOT_FOUND, {"error": "Ruta no encontrada."})
 
-    def send_csv(self, filename: str, headers: list[str], rows: list[sqlite3.Row]) -> None:
+    def build_summary(self, db: MySQLConnection, query: dict[str, list[str]]) -> dict:
+        """Calcula las métricas del panel Resumen (cobertura, avance por técnico, tipo y área).
+
+        Solo contabiliza mantenimientos reales (`Preventivo` y `Correctivo`) y calcula la
+        cobertura sobre equipos de cómputo activos (excluye `Inventario y HV` y periféricos
+        como teléfonos o televisores para no distorsionar las gráficas).
+        Acepta filtros opcionales `from` y `to` (formato AAAA-MM-DD).
+        """
+        date_from = (query.get("from", [""])[0] or "").strip()
+        date_to = (query.get("to", [""])[0] or "").strip()
+        for raw_date in (date_from, date_to):
+            if raw_date:
+                try:
+                    date.fromisoformat(raw_date)
+                except ValueError:
+                    date_from, date_to = "", ""
+                    break
+
+        date_clauses: list[str] = []
+        date_params: list[object] = []
+        if date_from:
+            date_clauses.append("m.maintenance_date >= ?")
+            date_params.append(date_from)
+        if date_to:
+            date_clauses.append("m.maintenance_date <= ?")
+            date_params.append(date_to)
+
+        real_placeholders = ",".join("?" for _ in REAL_MAINTENANCE_TYPES)
+        comp_placeholders = ",".join("?" for _ in COMPUTING_ASSET_TYPES)
+        comp_filter = f"LOWER(TRIM(a.asset_type)) IN ({comp_placeholders})"
+
+        m_real_clauses = [f"m.maintenance_type IN ({real_placeholders})", *date_clauses]
+        m_real_params: list[object] = [*REAL_MAINTENANCE_TYPES, *date_params]
+        m_real_where = " WHERE " + " AND ".join(m_real_clauses)
+        m_real_join_and = " AND " + " AND ".join(m_real_clauses)
+
+        total = int(db.execute("SELECT COUNT(*) FROM assets").fetchone()[0] or 0)
+        active = int(db.execute("SELECT COUNT(*) FROM assets WHERE status='Activo'").fetchone()[0] or 0)
+        in_maintenance = int(db.execute("SELECT COUNT(*) FROM assets WHERE status='En mantenimiento'").fetchone()[0] or 0)
+        retired = int(db.execute("SELECT COUNT(*) FROM assets WHERE status='Baja'").fetchone()[0] or 0)
+
+        this_month = date.today().strftime("%Y-%m")
+        events_this_month = int(
+            db.execute(
+                f"SELECT COUNT(*) FROM maintenance WHERE substr(maintenance_date,1,7)=? AND maintenance_type IN ({real_placeholders})",
+                [this_month, *REAL_MAINTENANCE_TYPES],
+            ).fetchone()[0]
+            or 0
+        )
+
+        # Total de mantenimientos reales (Preventivo y Correctivo) en el periodo.
+        total_maintenance = int(
+            db.execute(f"SELECT COUNT(*) FROM maintenance m{m_real_where}", m_real_params).fetchone()[0] or 0
+        )
+        # Registros de Inventario y HV se reportan aparte como dato informativo.
+        inv_clauses = ["m.maintenance_type = 'Inventario y HV'", *date_clauses]
+        inventario_hv_count = int(
+            db.execute(f"SELECT COUNT(*) FROM maintenance m WHERE {' AND '.join(inv_clauses)}", date_params).fetchone()[0]
+            or 0
+        )
+
+        cov_row = db.execute(
+            f"""SELECT
+                COUNT(DISTINCT a.id) AS total_computing_assets,
+                COUNT(DISTINCT CASE WHEN m.id IS NOT NULL THEN a.id END) AS maintained_assets,
+                COUNT(DISTINCT CASE WHEN m.maintenance_type = 'Preventivo' THEN a.id END) AS preventive_assets
+            FROM assets a
+            LEFT JOIN maintenance m ON m.asset_id = a.id{m_real_join_and}
+            WHERE a.status != 'Baja' AND {comp_filter}""",
+            [*m_real_params, *COMPUTING_ASSET_TYPES],
+        ).fetchone()
+        computing_pool = int(cov_row["total_computing_assets"] or 0)
+        maintained_assets = int(cov_row["maintained_assets"] or 0)
+        preventive_assets = int(cov_row["preventive_assets"] or 0)
+        coverage_pct = round((maintained_assets / computing_pool) * 100, 1) if computing_pool else 0.0
+        preventive_pct = round((preventive_assets / computing_pool) * 100, 1) if computing_pool else 0.0
+
+        tech_rows = db.execute(
+            f"""SELECT
+                COALESCE(NULLIF(TRIM(m.technician), ''), 'Por identificar') AS technician,
+                COUNT(*) AS total,
+                SUM(CASE WHEN m.maintenance_type = 'Preventivo' THEN 1 ELSE 0 END) AS preventivo,
+                SUM(CASE WHEN m.maintenance_type = 'Correctivo' THEN 1 ELSE 0 END) AS correctivo,
+                COUNT(DISTINCT CASE WHEN {comp_filter} THEN m.asset_id END) AS unique_assets,
+                MAX(m.maintenance_date) AS last_date
+            FROM maintenance m
+            JOIN assets a ON a.id = m.asset_id
+            {m_real_where}
+            GROUP BY COALESCE(NULLIF(TRIM(m.technician), ''), 'Por identificar')
+            ORDER BY total DESC, technician ASC""",
+            [*COMPUTING_ASSET_TYPES, *m_real_params],
+        ).fetchall()
+
+        by_technician = []
+        for row in tech_rows:
+            t_total = int(row["total"] or 0)
+            t_unique = int(row["unique_assets"] or 0)
+            by_technician.append({
+                "technician": row["technician"],
+                "total": t_total,
+                "preventivo": int(row["preventivo"] or 0),
+                "correctivo": int(row["correctivo"] or 0),
+                "unique_assets": t_unique,
+                "pct_total": round((t_total / total_maintenance) * 100, 1) if total_maintenance else 0.0,
+                "pct_inventory": round((t_unique / computing_pool) * 100, 1) if computing_pool else 0.0,
+                "last_date": row["last_date"].isoformat() if isinstance(row["last_date"], (date, datetime)) else row["last_date"],
+            })
+
+        type_rows = db.execute(
+            f"""SELECT m.maintenance_type AS type, COUNT(*) AS count
+            FROM maintenance m
+            {m_real_where}
+            GROUP BY m.maintenance_type
+            ORDER BY count DESC, type ASC""",
+            m_real_params,
+        ).fetchall()
+        by_type = [
+            {
+                "type": row["type"],
+                "count": int(row["count"] or 0),
+                "pct": round((int(row["count"] or 0) / total_maintenance) * 100, 1) if total_maintenance else 0.0,
+            }
+            for row in type_rows
+        ]
+
+        area_rows = db.execute(
+            f"""SELECT
+                COALESCE(NULLIF(TRIM(a.area), ''), 'Sin área') AS area,
+                COUNT(DISTINCT a.id) AS total_assets,
+                COUNT(DISTINCT CASE WHEN m.id IS NOT NULL THEN a.id END) AS attended_assets,
+                COUNT(m.id) AS interventions
+            FROM assets a
+            LEFT JOIN maintenance m ON m.asset_id = a.id{m_real_join_and}
+            WHERE a.status != 'Baja' AND {comp_filter}
+            GROUP BY COALESCE(NULLIF(TRIM(a.area), ''), 'Sin área')
+            ORDER BY total_assets DESC, area ASC
+            LIMIT 10""",
+            [*m_real_params, *COMPUTING_ASSET_TYPES],
+        ).fetchall()
+        by_area = []
+        for row in area_rows:
+            a_total = int(row["total_assets"] or 0)
+            a_attended = int(row["attended_assets"] or 0)
+            by_area.append({
+                "area": row["area"],
+                "total_assets": a_total,
+                "attended_assets": a_attended,
+                "interventions": int(row["interventions"] or 0),
+                "pct": round((a_attended / a_total) * 100, 1) if a_total else 0.0,
+            })
+
+        return {
+            "assets": total,
+            "active": active,
+            "in_maintenance": in_maintenance,
+            "retired": retired,
+            "maintenance_this_month": events_this_month,
+            "total_maintenance": total_maintenance,
+            "inventario_hv_count": inventario_hv_count,
+            "period": {"from": date_from, "to": date_to},
+            "coverage": {
+                "total_computing_assets": computing_pool,
+                "maintained_assets": maintained_assets,
+                "preventive_assets": preventive_assets,
+                "pending_assets": max(0, computing_pool - maintained_assets),
+                "coverage_pct": coverage_pct,
+                "preventive_pct": preventive_pct,
+            },
+            "by_technician": by_technician,
+            "by_type": by_type,
+            "by_area": by_area,
+        }
+
+    def send_csv(self, filename: str, headers: list[str], rows: list[dict]) -> None:
+        """Genera y descarga un archivo CSV UTF-8 con BOM para compatibilidad con Excel."""
         import io
         output = io.StringIO(newline="")
         writer = csv.writer(output)
         writer.writerow(headers)
-        writer.writerows([list(row) for row in rows])
+        writer.writerows([list(row.values()) for row in rows])
         body = ("\ufeff" + output.getvalue()).encode("utf-8")
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", "text/csv; charset=utf-8")
@@ -475,6 +716,7 @@ class AppHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def create_asset(self, data: dict) -> None:
+        """Registra un nuevo equipo en `assets` validando permisos de escritura y campos obligatorios."""
         user = self.require_user(write=True)
         if not user:
             return
@@ -490,6 +732,7 @@ class AppHandler(BaseHTTPRequestHandler):
         self.send_json(HTTPStatus.CREATED, {"id": asset_id})
 
     def update_asset(self, raw_id: str, data: dict) -> None:
+        """Actualiza los datos de un equipo existente en `assets` y registra auditoría de modificación."""
         user = self.require_user(write=True)
         if not user:
             return
@@ -510,6 +753,7 @@ class AppHandler(BaseHTTPRequestHandler):
         self.send_json(HTTPStatus.OK, {"id": asset_id})
 
     def asset_payload(self, data: dict) -> dict:
+        """Valida y normaliza los campos recibidos al crear o editar un equipo."""
         asset_type = required_text(data.get("asset_type"), "tipo de equipo", 100)
         status = clean_text(data.get("status"), 40) or "Activo"
         if status not in ASSET_STATUSES:
@@ -548,6 +792,7 @@ class AppHandler(BaseHTTPRequestHandler):
         }
 
     def create_maintenance(self, data: dict) -> None:
+        """Registra una intervención en `maintenance` y, si es Preventivo/Correctivo, devuelve el equipo a estado Activo."""
         user = self.require_user(write=True)
         if not user:
             return
@@ -868,7 +1113,17 @@ def main() -> None:
         )
 
     # 4. Configuración del Servidor
-    server = ThreadingHTTPServer((HOST, PORT), AppHandler)
+    # En Windows desactivamos SO_REUSEADDR para evitar que una instancia antigua siga atendiendo el puerto en silencio.
+    class LocalHTTPServer(ThreadingHTTPServer):
+        allow_reuse_address = os.name != "nt"
+
+    try:
+        server = LocalHTTPServer((HOST, PORT), AppHandler)
+    except OSError as exc:
+        raise SystemExit(
+            f"El puerto {PORT} ya está ocupado por otra instancia de app.py. "
+            "Detén el proceso anterior antes de iniciar uno nuevo."
+        ) from exc
     cert_file = os.environ.get("APP_CERTFILE")
     key_file = os.environ.get("APP_KEYFILE")
     
